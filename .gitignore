@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+build/
+dist/
+logs/
+*.log
+.pytest_cache/
+# 開發模式下使用者設定放在專案資料夾，不進版控
+/config.json
+# 個人的 Claude Code 權限設定不進版控（.claude/settings.json 範本要進）
+.claude/settings.local.json
+*.spec.bak
+# 注意：*.spec 不可被忽略（打包設定要進版控）
