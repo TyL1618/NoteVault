@@ -25,5 +25,15 @@
 - 不要加持續動畫（使用者要求安靜、不讓風扇狂轉）；面板用 `fx.Panel` 靜態快取。
 - 密碼 / 救援碼不要寫進 log、截圖、commit。
 
+## 雲端同步 / PWA（v0.2.0，詳見 DEVDOC §10）
+- 兩個實作**必須行為一致**：`cloudmerge.py` ↔ `docs/nvmerge.js`、`cloudsync.py` ↔ `docs/nvsync.js`、`vault.py` ↔ `docs/nvvault.js`、`urltools.py` ↔ `docs/nvurl.js`。改合併規則 → 改兩邊 → `python tools/make_merge_fixture.py` 重產 `tests/fixtures/merge_cases.json` → pytest 與 node 測試都要過。
+- 跑測試：`run_tests.bat`（pytest + `node --test "tests/js/*.test.js"`）。Node 24 的 `--test` 不能直接吃資料夾，要用 glob。
+- **不要用真實雲端 / 真實 `%AppData%\NoteVault` 測試**：測試一律用暫存資料夾與假 Supabase（`tests/test_cloudsync.py` 的 `FakeSupabase`）。`MainWindow` 的雲端檔放在 `vault.dir` 旁，所以測試不會碰到真實登入。
+- 雲端只能有密文；**絕不上傳 DEK / 主密碼 / 救援碼**，也不要把它們寫進 log。`settings` 不同步。
+- `Vault.save_notebook(..., stamp=False)` 只給「合併結果」用；一般修改用預設（會自動蓋時間戳）。介面直接改 `data` 後呼叫 `save_notebook` 即可，不用自己管 `u/p`。
+- 例外：`tests/fixtures/compat/` 內的 `vault.json` / `nb_*.dat` 是**測試用假資料**（密碼 `test-password-123`），可以進 git。
+- PWA 改了 `docs/` 任何檔案要把 `docs/sw.js` 的 `CACHE` 版號 +1。PWA 尚未部署（私有 repo 的 Pages 要付費方案，見 DEVDOC §10.5）。
+- 在 Supabase 建表：`tools/notevault_cloud.sql`（使用者自己執行；RLS 要開著）。
+
 ## DEVDOC 索引
-- 1 概觀（含密碼與救援設計）｜2 檔案結構｜3 環境與相依｜4 打包｜5 Icon｜6 使用者資料｜7 測試｜8 踩雷｜9 變更紀錄
+- 1 概觀（含密碼與救援設計）｜2 檔案結構｜3 環境與相依｜4 打包｜5 Icon｜6 使用者資料｜7 測試｜8 踩雷｜9 變更紀錄｜10 雲端同步與 PWA

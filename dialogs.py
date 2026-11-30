@@ -495,10 +495,11 @@ class ChangePasswordDialog(_Base):
 
 
 class SettingsDialog(_Base):
-    def __init__(self, vault: Vault, data_dir: Path, parent=None):
+    def __init__(self, vault: Vault, data_dir: Path, parent=None, cloud=None):
         super().__init__(parent, 500)
         self.vault = vault
         self.data_dir = data_dir
+        self.cloud = cloud
         self.setWindowTitle("設定")
         self.lay.addWidget(_title("設定"))
 
@@ -511,10 +512,11 @@ class SettingsDialog(_Base):
         self.lay.addWidget(_hint("0 = 每次雙擊筆記本都要輸入密碼（最安全）。設成 5 就是 5 分鐘內再開別本不用重打。"))
 
         self.lay.addSpacing(6)
-        for text, slot in (("變更主密碼…", self._change_pw),
-                           ("重新產生救援碼…", self._new_recovery),
-                           ("備份資料到…（把加密檔複製成一個資料夾）", self._backup),
-                           ("開啟資料資料夾", self._open_dir)):
+        items = [("變更主密碼…", self._change_pw), ("重新產生救援碼…", self._new_recovery)]
+        if cloud is not None:
+            items.append(("雲端同步…（換電腦 / 電腦壞掉也救得回來，手機也能用）", self._cloud))
+        items += [("備份資料到…（把加密檔複製成一個資料夾）", self._backup), ("開啟資料資料夾", self._open_dir)]
+        for text, slot in items:
             b = _btn(text)
             b.clicked.connect(slot)
             self.lay.addWidget(b)
@@ -533,6 +535,10 @@ class SettingsDialog(_Base):
 
     def _change_pw(self):
         ChangePasswordDialog(self.vault, self).exec()
+
+    def _cloud(self):
+        from cloudui import CloudDialog          # 延遲 import：cloudui 也會 import 這個模組
+        CloudDialog(self.cloud, self).exec()
 
     def _new_recovery(self):
         d = AuthDialog(self.vault, "重新產生救援碼", "舊的救援碼會立刻作廢。請先輸入主密碼。", self)

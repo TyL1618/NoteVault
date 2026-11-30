@@ -15,9 +15,10 @@ import traceback
 from PyQt6.QtCore import QByteArray, QEvent, QLockFile, Qt, QTimer
 from PyQt6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PyQt6.QtWidgets import (QAbstractButton, QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                             QListWidgetItem, QMainWindow, QMenu, QMessageBox, QStackedWidget, QWidget)
+                             QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton, QStackedWidget, QWidget)
 
 from app_paths import resource_path, user_data_dir, vault_dir
+from cloudui import STATUS_COLOR, STATUS_TEXT, CloudController, CloudDialog, first_launch_choice, resolve_mismatch
 from dialogs import AuthDialog, SettingsDialog, SetupDialog, confirm
 from fx import Panel
 from notebook_view import NotebookView
@@ -128,6 +129,19 @@ class MainWindow(QMainWindow):
         self._toast_timer = QTimer(self)
         self._toast_timer.setSingleShot(True)
         self._toast_timer.timeout.connect(lambda: self.status.clearMessage())
+
+        # ── 雲端同步（登入後才會動；沒登入完全不連網）──
+        self._mismatch_open = False
+        self.cloud = CloudController(vault, vault.dir, self)        # 用密碼庫自己的資料夾（測試時是暫存資料夾，不會碰真實的雲端登入）
+        self.cloud_btn = QPushButton()
+        self.cloud_btn.setFlat(True)
+        self.cloud_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.cloud_btn.clicked.connect(self.open_cloud)
+        self.status.addPermanentWidget(self.cloud_btn)
+        self.cloud.synced.connect(self._on_synced)
+        self._on_synced(self.cloud.status, self.cloud.text, set())
+        if self.cloud.enabled:
+            QTimer.singleShot(1000, self.cloud.sync_async)
 
         QShortcut(QKeySequence("F2"), self.nb_list).activated.connect(self.rename_current)
         QShortcut(QKeySequence("Ctrl+L"), self).activated.connect(self.lock_all)
@@ -302,6 +316,8 @@ class MainWindow(QMainWindow):
             return False
         if ok:
             self._last_auth = time.time()
+            if self.cloud.status == "needunlock":      # 解鎖了：把先前卡在「要金鑰才能合併」的筆記本合併掉
+                self.cloud.request_sync(300)
         return ok
 
     def _open_item(self, item: QListWidgetItem):
@@ -393,7 +409,56 @@ class MainWindow(QMainWindow):
     def open_settings(self):
         if not self.authenticate("設定", "請先輸入主密碼。"):
             return
-        SettingsDialog(self.vault, vault_dir(), self).exec()
+        SettingsDialog(self.vault, vault_dir(), self, cloud=self.cloud).exec()
+
+    # ───────── 雲端同步 ─────────
+    def open_cloud(self):
+        CloudDialog(self.cloud, self).exec()
+
+    def _on_synced(self, status: str, text: str, changed):
+        self.cloud_btn.setText(f"☁ {STATUS_TEXT.get(status, status)}")
+        self.cloud_btn.setToolTip(text or "點一下：雲端同步設定")
+        self.cloud_btn.setStyleSheet(f"QPushButton {{ color:{STATUS_COLOR.get(status, Colors.TEXT_MUTED)}; background:transparent;"
+                                     "border:none; padding:0 10px; font-size:13px; }")
+        if status == "mismatch" and not self._mismatch_open:
+            self._mismatch_open = True
+            try:
+                replaced = resolve_mismatch(self, self.cloud)
+            finally:
+                self._mismatch_open = False
+            if replaced:
+                self._reload_after_sync({"vault"})
+            return
+        if changed:
+            self._reload_after_sync(changed)
+
+    def _reload_after_sync(self, changed):
+        """雲端的修改已經寫進本機檔案：重新整理清單；如果正在看的那本被別台改過，重新載入內容。"""
+        if not self.vault.is_setup:                  # 本機被換成雲端的 / 清空了
+            self.restart_setup()
+            return
+        open_id = self._open_id
+        editing = open_id is not None and self.view._dirty      # 使用者正在打字、還沒存：不要蓋掉，存檔後會再同步
+        if editing:
+            self.view.flush()
+        self.reload_notebooks()
+        ids = {nb["id"] for nb in self.vault.notebooks()}
+        if open_id is None:
+            return
+        if open_id not in ids or not self.vault.unlocked:
+            self.view.nb_id = None
+            self.view.clear()
+            self._open_id = None
+            self._refresh_open_marks()
+            self._show_locked()
+        elif open_id in changed and not editing:
+            try:
+                data = self.vault.load_notebook(open_id)
+            except VaultError:
+                return
+            name = next(nb["name"] for nb in self.vault.notebooks() if nb["id"] == open_id)
+            self.view.load(open_id, name, data)
+            self.toast("這本筆記本已用雲端的最新內容更新")
 
     def restart_setup(self):
         """資料被清空（或首次啟動）：重新走第一次設定流程。"""
@@ -408,6 +473,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, e):
         QApplication.instance().removeEventFilter(self)
         self.view.flush()
+        self.cloud.shutdown()          # 把還沒上傳的修改送出（最多等幾秒）
         self.vault.lock()
         self.settings["geometry"] = base64.b64encode(bytes(self.saveGeometry())).decode("ascii")
         try:
@@ -455,7 +521,7 @@ def main() -> int:
         return 0
 
     vault = Vault(vault_dir())
-    if not vault.is_setup and not run_first_time_setup(vault):
+    if not vault.is_setup and not first_launch_choice(vault, vault_dir(), lambda: run_first_time_setup(vault)):
         return 0
     win = MainWindow(vault)
     win.show()

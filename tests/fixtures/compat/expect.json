@@ -1,0 +1,34 @@
+{
+  "password": "test-password-123",
+  "recovery": "KBDN-YWXO-URCB-TR26-C6BR-PFQJ-XNAQ-3IUS",
+  "notebook": {
+    "id": "1c02737517ad",
+    "name": "測試筆記本",
+    "color": "#00e5ff",
+    "created": 1796036756.1603963,
+    "updated": 1796036756.1603966
+  },
+  "content": {
+    "version": 1,
+    "entries": [
+      {
+        "id": "e1",
+        "url": "https://mail.google.com.tw/inbox",
+        "memo": "信箱",
+        "user": "me@example.com",
+        "pw": "p@ss/中文",
+        "added": 1700000000
+      },
+      {
+        "id": "e2",
+        "url": "example.org",
+        "memo": "",
+        "user": "",
+        "pw": "",
+        "added": 1700000001
+      }
+    ],
+    "notes": "第一行\n第二行 emoji 😀",
+    "sort": "asc"
+  }
+}

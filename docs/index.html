@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>NoteVault 加密筆記本</title>
+<meta name="description" content="網址、帳號密碼與筆記集中管理：AES-256 加密、離線可用、跨裝置雲端同步（只上傳密文）">
+<meta name="theme-color" content="#080d14">
+<meta name="color-scheme" content="dark">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="favicon.ico" sizes="any">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="NoteVault">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="top">
+  <button class="icon-btn back" data-act="back" aria-label="返回筆記本清單">‹</button>
+  <div class="brand"><img src="icon-192.png" alt="" width="28" height="28"><b>NoteVault</b></div>
+  <span class="spacer"></span>
+  <button class="sync-dot off" id="syncDot" data-act="syncNow" aria-label="雲端同步狀態，點一下立即同步" title="未登入雲端"></button>
+  <button class="icon-btn" id="lockBtn" data-act="lock" aria-label="立即鎖定" title="立即鎖定">🔒</button>
+  <button class="icon-btn" data-act="settings" aria-label="設定" title="設定">⚙</button>
+</header>
+<main id="app"></main>
+<div id="sheet-root"></div>
+<div id="toast" role="status"></div>
+<input type="file" id="filePick" hidden multiple>
+<script src="nvcrypto.js"></script>
+<script src="nvmerge.js"></script>
+<script src="nvvault.js"></script>
+<script src="nvsync.js"></script>
+<script src="nvurl.js"></script>
+<script src="nvcloud.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

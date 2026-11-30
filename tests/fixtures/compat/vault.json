@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "created": 1796036755.975619,
+  "settings": {
+    "grace_minutes": 0
+  },
+  "notebooks": [
+    {
+      "id": "1c02737517ad",
+      "name": "測試筆記本",
+      "color": "#00e5ff",
+      "created": 1796036756.1603963,
+      "updated": 1796036756.2190623
+    }
+  ],
+  "pw_kdf": {
+    "name": "scrypt",
+    "n": 32768,
+    "r": 8,
+    "p": 1,
+    "salt": "/s8mncusGdfXfzfMcT+p8A=="
+  },
+  "pw_wrap": {
+    "nonce": "iBihXI7OqK3Ezsuy",
+    "ct": "wiXIgTgTPCcv0OZPIJ7yPhMWze58GfaGw305B5VGEZ9p577Ut418v9XdqfHMRfnM"
+  },
+  "rec_kdf": {
+    "name": "scrypt",
+    "n": 32768,
+    "r": 8,
+    "p": 1,
+    "salt": "lMaKpUgtAaZRZZceixQqvg=="
+  },
+  "rec_wrap": {
+    "nonce": "TiOyHjO7jygzEE/B",
+    "ct": "AzNarCt17tw0Jo83DKBD9wfkYkQImHWOrVIxQ2weRx9T2Hs8VqzgugT14t7gm1ek"
+  }
+}

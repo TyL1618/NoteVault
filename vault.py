@@ -12,18 +12,23 @@
 from __future__ import annotations
 
 import base64
+import copy
+import functools
 import hashlib
 import json
 import os
 import re
 import secrets
 import shutil
+import threading
 import time
 import uuid
 from pathlib import Path
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+import cloudmerge
 
 INDEX_NAME = "vault.json"
 FORMAT_VERSION = 1
@@ -68,6 +73,10 @@ class BadRecoveryKey(VaultError):
 
 class VaultLocked(VaultError):
     pass
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
 
 
 def _b64e(b: bytes) -> str:
@@ -122,6 +131,9 @@ class Vault:
         self.dir.mkdir(parents=True, exist_ok=True)
         self._dek: bytes | None = None
         self._index: dict | None = None
+        self._last: dict[str, dict] = {}      # 每本筆記本「最後存的/讀的明文」，存檔時拿來比對出哪些筆網址被改過（蓋時間戳用）
+        self._mu = threading.RLock()          # 雲端同步在背景執行緒跑，會和介面同時動到索引 / 檔案 → 所有公開方法都用這把鎖
+        self.on_change = None                 # 資料有寫入時呼叫（介面用它來排程雲端同步；可能在任何執行緒被呼叫）
         self._load_index()
 
     # ───────── 索引（vault.json）─────────
@@ -138,10 +150,33 @@ class Vault:
                 continue
             if isinstance(data, dict) and "pw_wrap" in data and "notebooks" in data:
                 self._index = data
+                self._ensure_sync_fields()
                 return
+
+    def _ensure_sync_fields(self) -> None:
+        """舊版 vault.json 沒有雲端同步用的欄位：記憶體裡補預設值（下次存檔才會寫進檔案，不影響舊資料）。"""
+        ix = self._index
+        before = json.dumps(ix, sort_keys=True)
+        ix.setdefault("vault_id", uuid.uuid4().hex)      # 舊密碼庫第一次補上；補完立刻存檔，之後固定不變
+        ix.setdefault("deleted_nbs", {})
+        for key in ("pw_u", "rec_u", "order_u"):
+            ix.setdefault(key, 0)
+        for nb in ix.get("notebooks", []):
+            nb.setdefault("nu", 0)
+        if json.dumps(ix, sort_keys=True) != before:
+            try:
+                self._save_index()
+            except OSError:
+                pass
 
     def _save_index(self) -> None:
         _atomic_write(self.index_path, json.dumps(self._index, ensure_ascii=False, indent=2).encode("utf-8"))
+        cb = getattr(self, "on_change", None)
+        if cb is not None:
+            try:
+                cb()
+            except Exception:       # noqa: BLE001 — 通知失敗不能影響存檔
+                pass
 
     @property
     def is_setup(self) -> bool:
@@ -166,9 +201,12 @@ class Vault:
         recovery = generate_recovery_key()
         self._index = {
             "version": FORMAT_VERSION,
+            "vault_id": uuid.uuid4().hex,
             "created": time.time(),
             "settings": dict(DEFAULT_SETTINGS),
             "notebooks": [],
+            "deleted_nbs": {},
+            "order_u": _now_ms(),
         }
         self._set_password_wrap(dek, password)
         self._set_recovery_wrap(dek, recovery)
@@ -186,12 +224,14 @@ class Vault:
         key = _derive(password.encode("utf-8"), salt)
         self._index["pw_kdf"] = {"name": "scrypt", "n": KDF_N, "r": KDF_R, "p": KDF_P, "salt": _b64e(salt)}
         self._index["pw_wrap"] = _wrap(key, dek, b"nv-dek-pw")
+        self._index["pw_u"] = _now_ms()
 
     def _set_recovery_wrap(self, dek: bytes, recovery: str) -> None:
         salt = secrets.token_bytes(16)
         key = _derive(normalize_recovery_key(recovery).encode("ascii"), salt)
         self._index["rec_kdf"] = {"name": "scrypt", "n": KDF_N, "r": KDF_R, "p": KDF_P, "salt": _b64e(salt)}
         self._index["rec_wrap"] = _wrap(key, dek, b"nv-dek-rec")
+        self._index["rec_u"] = _now_ms()
 
     def _dek_from_password(self, password: str) -> bytes:
         k = self._index["pw_kdf"]
@@ -249,6 +289,7 @@ class Vault:
     def wipe_everything(self) -> None:
         """連密碼和救援碼都沒了的最後手段：刪光所有密文與索引，回到「第一次使用」狀態。"""
         self._dek = None
+        self._last.clear()
         for p in self.dir.glob("nb_*.dat*"):
             try:
                 p.unlink()
@@ -284,22 +325,27 @@ class Vault:
         used = [nb.get("color") or notebook_color(nb) for nb in self._index["notebooks"]]
         color = min(NOTEBOOK_COLORS, key=lambda c: (used.count(c), NOTEBOOK_COLORS.index(c)))
         nb = {"id": uuid.uuid4().hex[:12], "name": name.strip() or "新筆記本", "color": color,
-              "created": time.time(), "updated": time.time()}
+              "created": time.time(), "updated": time.time(), "nu": _now_ms()}
         self._index["notebooks"].append(nb)
+        self._index["order_u"] = _now_ms()
         self._save_index()
         return dict(nb)
 
     def set_notebook_color(self, nb_id: str, color: str) -> None:
         if not _COLOR_RE.match(color):
             raise VaultError("顏色格式不正確")
-        self._find(nb_id)["color"] = color.lower()
+        nb = self._find(nb_id)
+        nb["color"] = color.lower()
+        nb["nu"] = _now_ms()
         self._save_index()
 
     def rename_notebook(self, nb_id: str, name: str) -> None:
         name = name.strip()
         if not name:
             return
-        self._find(nb_id)["name"] = name
+        nb = self._find(nb_id)
+        nb["name"] = name
+        nb["nu"] = _now_ms()
         self._save_index()
 
     def reorder_notebooks(self, ids: list[str]) -> None:
@@ -307,11 +353,14 @@ class Vault:
         new = [by_id[i] for i in ids if i in by_id]
         new += [nb for nb in self._index["notebooks"] if nb["id"] not in ids]
         self._index["notebooks"] = new
+        self._index["order_u"] = _now_ms()
         self._save_index()
 
     def delete_notebook(self, nb_id: str) -> None:
         self._find(nb_id)
         self._index["notebooks"] = [nb for nb in self._index["notebooks"] if nb["id"] != nb_id]
+        self._index["deleted_nbs"][nb_id] = _now_ms()      # 墓碑：其他裝置同步後也會刪掉，不會又復活
+        self._last.pop(nb_id, None)
         self._save_index()
         for suffix in ("", ".bak", ".tmp"):
             try:
@@ -351,15 +400,108 @@ class Vault:
                 continue
             base = self.empty_content()
             base.update(data)
+            self._last[nb_id] = copy.deepcopy(base)
             return base
         raise VaultError("筆記本檔案毀損，且備份也讀不出來")
 
-    def save_notebook(self, nb_id: str, data: dict) -> None:
+    def save_notebook(self, nb_id: str, data: dict, *, stamp: bool = True) -> None:
+        """存檔。stamp=True（使用者自己的修改）：比對上次存的內容，替改過 / 新增 / 刪除的網址與筆記蓋上時間戳
+        （同步合併要用，見 cloudmerge.py；就地寫進 data）。stamp=False 只給「雲端合併結果」用，不可再蓋章。"""
         dek = self._need_dek()
         nb = self._find(nb_id)
+        if stamp:
+            prev = self._last.get(nb_id)
+            if prev is None and self._content_path(nb_id).exists():
+                try:
+                    prev = self.load_notebook(nb_id)
+                except VaultError:
+                    prev = None
+            cloudmerge.stamp_notebook(prev, data, _now_ms())
         plain = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         nonce = secrets.token_bytes(12)
         ct = AESGCM(dek).encrypt(nonce, plain, nb_id.encode("ascii"))
         _atomic_write(self._content_path(nb_id), BLOB_MAGIC + nonce + ct)
+        if stamp:        # 合併結果不更新：_last 要代表「呼叫端（介面）看到的那一版」，否則介面還沒重新載入就存檔會把雲端的修改誤判成自己改的
+            self._last[nb_id] = copy.deepcopy(data)
         nb["updated"] = time.time()
         self._save_index()
+
+    # ───────── 雲端同步用的低階介面（見 cloudsync.py；不需要金鑰的操作都在這裡）─────────
+    def sync_index(self) -> dict:
+        """要上傳的索引：整份 vault.json，但不含這台自己的設定（settings）。"""
+        return {k: copy.deepcopy(v) for k, v in self._index.items() if k != "settings"}
+
+    def apply_index(self, merged: dict) -> list[str]:
+        """套用合併後的索引（保留本機 settings）。回傳因為墓碑而被移除的筆記本 id（檔案一併刪除）。"""
+        removed = [nb["id"] for nb in self._index["notebooks"] if nb["id"] in merged.get("deleted_nbs", {})]
+        settings = self._index.get("settings", dict(DEFAULT_SETTINGS))
+        self._index = {**merged, "settings": settings}
+        self._ensure_sync_fields()
+        self._save_index()
+        for nb_id in removed:
+            self._last.pop(nb_id, None)
+            for suffix in ("", ".bak", ".tmp"):
+                try:
+                    self.dir.joinpath(f"nb_{nb_id}.dat{suffix}").unlink()
+                except OSError:
+                    pass
+        return removed
+
+    def adopt_index(self, remote: dict) -> None:
+        """這台還沒有密碼庫（新裝置）：直接採用雲端的索引（含密碼 / 救援碼包裝）。"""
+        self._index = {**remote, "settings": dict(DEFAULT_SETTINGS)}
+        self._ensure_sync_fields()
+        self._dek = None
+        self._last.clear()
+        self._save_index()
+
+    def sync_blob_ids(self) -> list[str]:
+        return [nb["id"] for nb in self._index["notebooks"] if self._content_path(nb["id"]).exists()]
+
+    def read_blob(self, nb_id: str) -> bytes | None:
+        try:
+            return self._content_path(nb_id).read_bytes()
+        except OSError:
+            return None
+
+    def write_blob(self, nb_id: str, blob: bytes) -> None:
+        """直接寫入密文（雲端較新、本機沒改過時用；不需要金鑰）。"""
+        _atomic_write(self._content_path(nb_id), blob)
+        self._last.pop(nb_id, None)
+
+    def decrypt_blob(self, nb_id: str, blob: bytes) -> dict:
+        dek = self._need_dek()
+        if not blob.startswith(BLOB_MAGIC) or len(blob) < len(BLOB_MAGIC) + 12 + 16:
+            raise VaultError("雲端筆記本資料格式不正確")
+        try:
+            plain = AESGCM(dek).decrypt(blob[3:15], blob[15:], nb_id.encode("ascii"))
+        except InvalidTag:
+            raise VaultError("雲端資料無法用目前的金鑰解開（可能是另一個密碼庫）") from None
+        base = self.empty_content()
+        base.update(json.loads(plain.decode("utf-8")))
+        return base
+
+    def merge_remote_blob(self, nb_id: str, remote_blob: bytes) -> bool:
+        """本機和雲端都改過 → 解開兩邊、合併、存回本機。需要已解鎖。回傳「合併結果是否和雲端內容相同」。"""
+        remote = self.decrypt_blob(nb_id, remote_blob)
+        local = self.load_notebook(nb_id)
+        merged = cloudmerge.merge_notebook(local, remote, _now_ms())
+        same = cloudmerge.stable(merged) == cloudmerge.stable(cloudmerge.merge_notebook(remote, remote, _now_ms()))
+        self.save_notebook(nb_id, merged, stamp=False)
+        return same
+
+
+def _locked(fn):
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        with self._mu:
+            return fn(self, *args, **kwargs)
+    return wrapper
+
+
+for _name in ("create", "unlock", "lock", "change_password", "reset_password_with_recovery", "new_recovery_key",
+              "wipe_everything", "get_setting", "set_setting", "notebooks", "add_notebook", "set_notebook_color",
+              "rename_notebook", "reorder_notebooks", "delete_notebook", "has_content", "load_notebook", "save_notebook",
+              "sync_index", "apply_index", "adopt_index", "sync_blob_ids", "read_blob", "write_blob", "decrypt_blob",
+              "merge_remote_blob"):
+    setattr(Vault, _name, _locked(getattr(Vault, _name)))

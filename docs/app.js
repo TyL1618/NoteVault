@@ -1,0 +1,519 @@
+/* NoteVault PWA · 介面與串接（加密 / 合併 / 同步的邏輯都在 nv*.js，這裡只管畫面與事件） */
+(function () {
+  'use strict';
+  const { Vault, notebookColor, PALETTE, VaultError, WrongPassword } = window.NVVault;
+  const U = window.NVUrl, C = window.NVCrypto;
+  const APP_VERSION = '0.1.0';
+
+  /* ───────── Supabase（與 WealthMatrix / VaultMe / WorkPulse 同一個專案；公開金鑰，資料靠 RLS 保護） ───────── */
+  const SB_URL = 'https://glbvqhfjqjsnboqkvgjg.supabase.co';
+  const SB_KEY = 'sb_publishable_mulz7CNmTKYZERhXTIggLQ_yTU4yQQ8';
+  const TABLE = 'notevault';
+
+  const $ = s => document.querySelector(s);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } };
+  const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* 無痕模式等 */ } };
+
+  const S = {
+    vault: null, sync: null, sb: null, user: null,
+    nbId: null, data: null, q: '', selecting: false, picked: new Set(), notesOpen: false, nbQ: '',
+    syncState: 'off', syncText: '', modal: 0,
+    cfg: Object.assign({ autolock: 5 }, lsGet('notevault.cfg', {})),
+    lastActive: Date.now(), hiddenAt: 0, deleteGraceUntil: 0,
+  };
+
+  /* ───────── 小工具 ───────── */
+  let toastTimer = 0;
+  function toast(msg, ms) {
+    const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), ms || 2200);
+  }
+  async function copyText(text, clearAfterMs) {
+    try { await navigator.clipboard.writeText(text); }
+    catch (e) {
+      const ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); } catch (e2) { /* ignore */ } ta.remove();
+    }
+    if (clearAfterMs) setTimeout(async () => {       // 內容沒變才清（同桌面版）
+      try { if ((await navigator.clipboard.readText()) === text) await navigator.clipboard.writeText(''); } catch (e) { /* 沒權限就算了 */ }
+    }, clearAfterMs);
+  }
+  const hue = s => { let h = 0; for (const ch of s) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return h % 360; };
+  const shortUrl = u => String(u || '').replace(/^[A-Za-z][A-Za-z0-9+.\-]*:\/\//, '').replace(/\/$/, '');
+
+  /* ───────── 彈出視窗 ───────── */
+  function sheet(html, opts) {
+    return new Promise(resolve => {
+      const root = $('#sheet-root'), ov = document.createElement('div');
+      ov.className = 'overlay'; ov.innerHTML = `<div class="sheet" role="dialog" aria-modal="true">${html}</div>`;
+      root.appendChild(ov); S.modal++;
+      const close = v => { if (!ov.isConnected) return; ov.remove(); S.modal--; resolve(v); };
+      ov.addEventListener('click', e => { if (e.target === ov && !(opts && opts.sticky)) close(undefined); });
+      ov.close = close;
+      const first = ov.querySelector('[autofocus],input:not([type=checkbox]):not([type=hidden]),textarea'); if (first && !(opts && opts.noFocus)) setTimeout(() => first.focus(), 30);
+      if (opts && opts.setup) opts.setup(ov, close);
+    });
+  }
+  const askText = (title, label, value, opts) => sheet(
+    `<h3>${esc(title)}</h3><label class="field"><span>${esc(label)}</span><input id="v" type="${(opts && opts.type) || 'text'}" value="${esc(value || '')}" autocomplete="off"></label>
+     ${(opts && opts.hint) ? `<div class="small muted">${esc(opts.hint)}</div>` : ''}
+     <div class="actions"><button class="btn" data-r="">取消</button><button class="btn primary" data-r="ok">確定</button></div>`,
+    { setup: (ov, close) => {
+      const v = ov.querySelector('#v');
+      ov.addEventListener('click', e => { const b = e.target.closest('[data-r]'); if (b) close(b.dataset.r === 'ok' ? v.value : null); });
+      v.addEventListener('keydown', e => { if (e.key === 'Enter') close(v.value); });
+    } });
+  const confirmBox = (title, body, okLabel, danger) => sheet(
+    `<h3>${esc(title)}</h3><div class="note-box ${danger ? 'bad' : ''}">${body}</div>
+     <div class="actions"><button class="btn" data-r="">取消</button><button class="btn ${danger ? 'danger' : 'primary'}" data-r="ok" autofocus>${esc(okLabel || '確定')}</button></div>`,
+    { setup: (ov, close) => ov.addEventListener('click', e => { const b = e.target.closest('[data-r]'); if (b) close(b.dataset.r === 'ok'); }) });
+  const menuSheet = (title, items) => sheet(
+    `<h3>${esc(title)}</h3><div class="menu">${items.map(i => `<button class="${i.danger ? 'danger' : ''}" data-r="${esc(i.id)}">${esc(i.label)}</button>`).join('')}</div>
+     <div class="actions"><button class="btn" data-r="">取消</button></div>`,
+    { setup: (ov, close) => ov.addEventListener('click', e => { const b = e.target.closest('[data-r]'); if (b) close(b.dataset.r || undefined); }) });
+
+  /** 要求輸入主密碼（用於解鎖 / 敏感操作）。回傳 true = 驗證通過（解鎖流程會順便解鎖）。 */
+  async function askPassword(title, opts) {
+    for (;;) {
+      const pw = await askText(title, '主密碼', '', { type: 'password', hint: opts && opts.hint });
+      if (pw == null) return false;
+      try {
+        if (opts && opts.verifyOnly) { if (await S.vault.verifyPassword(pw)) return true; toast('密碼錯誤'); }
+        else { toast('解鎖中…', 8000); await S.vault.unlock(pw); toast('已解鎖'); afterUnlock(); return true; }
+      } catch (e) { if (e instanceof WrongPassword) toast('密碼錯誤'); else { toast(e.message || String(e)); return false; } }
+    }
+  }
+  async function ensureUnlocked() { return S.vault.unlocked || askPassword('輸入主密碼解鎖'); }
+
+  /* ───────── 鎖定 / 自動鎖定 ───────── */
+  function lockNow(silent) {
+    S.vault.lock(); S.data = null; S.picked.clear(); S.selecting = false;
+    if (S.nbId) { S.nbId = null; }
+    render(); if (!silent) toast('已鎖定');
+  }
+  function bumpActive() { S.lastActive = Date.now(); }
+  setInterval(() => {
+    const m = S.cfg.autolock;
+    if (m > 0 && S.vault && S.vault.unlocked && Date.now() - S.lastActive > m * 60000) lockNow(false);
+  }, 15000);
+  ['pointerdown', 'keydown', 'input', 'scroll'].forEach(ev => addEventListener(ev, bumpActive, { passive: true, capture: true }));
+
+  /* ───────── 同步 ───────── */
+  function setSyncUi(state, text) {
+    S.syncState = state; S.syncText = text || '';
+    const d = $('#syncDot');
+    d.className = 'sync-dot ' + state;
+    d.title = ({ off: '未登入雲端', idle: '雲端待命', saving: '同步中…', saved: '已同步', offline: '離線', error: '同步錯誤', mismatch: '雲端是不同的密碼庫', needunlock: '需要解鎖才能合併' }[state] || '') + (text ? '：' + text : '');
+    const box = document.getElementById('syncBox'); if (box) box.outerHTML = syncBoxHtml();
+    if (state === 'mismatch') mismatchPrompt();
+  }
+  function touched() { if (S.sync && S.user) S.sync.markDirty(); }
+  function initCloud() {
+    if (!window.supabase || !window.supabase.createClient) { setSyncUi('off', '離線模式（尚未載入雲端套件）'); return; }
+    S.sb = window.supabase.createClient(SB_URL, SB_KEY, { auth: { storageKey: 'notevault.auth', persistSession: true, autoRefreshToken: true } });
+    const transport = window.NVCloud.supabaseTransport(S.sb, TABLE, () => (S.user ? S.user.id : null));
+    S.sync = window.NVSync.createSync({
+      vault: S.vault, transport,
+      loadMeta: () => lsGet('notevault.sync', null), saveMeta: m => lsSet('notevault.sync', m),
+      onStatus: setSyncUi, onMerged: t => toast(t),
+      onChanged: id => { if (id && id === S.nbId && S.vault.unlocked && !S.modal && !S.notesFocused) reloadCurrent(); else render(false); },
+    });
+    S.sb.auth.getSession().then(({ data }) => {
+      S.user = data && data.session ? data.session.user : null;
+      if (S.user) S.sync.syncNow();
+    });
+    S.sb.auth.onAuthStateChange((ev, sess) => {
+      const was = S.user; S.user = sess ? sess.user : null;
+      if (!S.user && was) S.sync.onSignedOut();
+    });
+  }
+  async function reloadCurrent() { try { S.data = await S.vault.loadNotebook(S.nbId); } catch (e) { /* 已被刪掉 */ S.nbId = null; S.data = null; } render(false); }
+  async function cloudSignIn(email, pass) {
+    if (!S.sb) return toast('雲端套件還沒載入，請連上網路後重新整理');
+    const { data, error } = await S.sb.auth.signInWithPassword({ email, password: pass });
+    if (error) return toast('登入失敗：' + error.message, 4000);
+    S.user = data.user; toast('已登入雲端');
+    await S.sync.onSignedIn();
+    render();
+  }
+  async function cloudSignOut() { if (S.sb) await S.sb.auth.signOut(); S.user = null; S.sync && S.sync.onSignedOut(); render(); }
+  async function mismatchPrompt() {
+    if (S.mismatchOpen) return; S.mismatchOpen = true;
+    const r = await menuSheet('雲端上是另一個密碼庫', [
+      { id: 'cloud', label: '改用雲端的（清除這台的資料，下載雲端的）', danger: true },
+      { id: 'local', label: '用這台的覆蓋雲端（雲端現有資料會被清掉）', danger: true },
+      { id: 'later', label: '先不動（保持離線使用，之後再說）' }]);
+    S.mismatchOpen = false;
+    if (r === 'cloud') {
+      if (await confirmBox('改用雲端的密碼庫？', '這台目前的所有筆記本會被<b>清除</b>，換成雲端的。要用雲端那份的主密碼解鎖。', '清除並下載', true)) { await S.sync.useCloud(); S.nbId = null; S.data = null; render(); }
+    } else if (r === 'local') {
+      if (await confirmBox('用這台覆蓋雲端？', '雲端現有的筆記本資料會被<b>永久刪除</b>（其他裝置的那一份也會在下次同步時被這台取代）。', '覆蓋雲端', true)) await S.sync.overwriteCloud();
+    }
+  }
+  function needSyncAfterUnlock() { if (S.sync && S.user) S.sync.onUnlocked(); }
+
+  /* ───────── 畫面 ───────── */
+  function syncBoxHtml() {
+    const label = ({ off: '尚未登入雲端', idle: '待命', saving: '同步中…', saved: '已同步', offline: '離線', error: '錯誤', mismatch: '雲端是不同的密碼庫', needunlock: '待解鎖後合併' }[S.syncState] || '');
+    return `<div id="syncBox" class="note-box ${S.syncState === 'error' || S.syncState === 'mismatch' ? 'bad' : ''}"><b>${esc(label)}</b>${S.syncText ? '：' + esc(S.syncText) : ''}</div>`;
+  }
+
+  function render(resetScroll) {
+    const app = $('#app'), v = S.vault;
+    document.body.classList.toggle('in-nb', !!S.nbId);
+    $('#lockBtn').classList.toggle('hidden', !v.isSetup);
+    if (!v.isSetup) { app.className = ''; app.innerHTML = welcomeHtml(); return; }
+    app.className = S.nbId ? 'show-main' : '';
+    const keep = { side: (app.querySelector('.side .scroll') || {}).scrollTop, main: (app.querySelector('.main .scroll') || {}).scrollTop };
+    app.innerHTML = `<section class="side">${sideHtml()}</section><section class="main">${mainHtml()}</section>`;
+    if (!resetScroll) {
+      const s = app.querySelector('.side .scroll'), m = app.querySelector('.main .scroll');
+      if (s && keep.side) s.scrollTop = keep.side; if (m && keep.main) m.scrollTop = keep.main;
+    }
+  }
+
+  function welcomeHtml() {
+    return `<div class="welcome"><img src="icon-192.png" width="96" height="96" alt="">
+      <h1>NoteVault</h1><div class="muted">網址、帳號密碼與筆記集中管理<br>AES-256 加密 · 離線可用 · 雲端同步只傳密文</div>
+      <button class="btn primary block" data-act="createVault">建立新的密碼庫</button>
+      <button class="btn block" data-act="restoreCloud">從雲端還原（登入後下載）</button>
+      <button class="btn block" data-act="importFiles">匯入桌面版檔案或備份檔</button>
+      <div class="small muted" style="margin-top:18px">主密碼只存在你的腦中，不會儲存、也不會上傳。<br>已經在桌面版用過的話，用「匯入」或「從雲端還原」，不要建立新的。</div></div>`;
+  }
+
+  function sideHtml() {
+    const v = S.vault, q = S.nbQ.trim().toLowerCase();
+    const list = v.notebooks().filter(n => !q || n.name.toLowerCase().includes(q));
+    const rows = list.map(n => `<div class="nb ${n.id === S.nbId ? 'open' : ''}" data-act="openNb" data-id="${esc(n.id)}" style="--c:${notebookColor(n)}">
+        <span class="nm">${esc(n.name)}</span>${n.id === S.nbId ? '<span class="tag">開啟中</span>' : ''}
+        <button class="more" data-act="nbMenu" data-id="${esc(n.id)}" aria-label="更多">⋯</button></div>`).join('');
+    return `<div class="pane-head"><input class="search" id="nbSearch" placeholder="搜尋筆記本名稱" value="${esc(S.nbQ)}">
+      <button class="btn small" data-act="addNb">＋ 新增</button></div>
+      <div class="scroll">${rows || `<div class="empty">${q ? '沒有符合的筆記本' : '還沒有筆記本，按右上「＋ 新增」'}</div>`}</div>
+      <div class="small muted" style="padding:8px 14px">${v.unlocked ? '🔓 已解鎖' + (S.cfg.autolock ? `（閒置 ${S.cfg.autolock} 分鐘自動鎖定）` : '') : '🔒 已鎖定：點筆記本輸入主密碼'}</div>`;
+  }
+
+  function entriesShown() {
+    const q = S.q.trim().toLowerCase();
+    let list = (S.data.entries || []).slice().sort((a, b) => U.compareUrls(a.url || '', b.url || ''));
+    if (S.data.sort === 'desc') list.reverse();
+    if (q) list = list.filter(e => [e.url, e.memo, e.user].join(' ').toLowerCase().includes(q));
+    return list;
+  }
+  function avatarHtml(e) {
+    const host = U.splitDomain(U.hostOf(e.url || ''))[0] || (e.url || '?');
+    const letter = esc((host[0] || '?').toUpperCase());
+    const icon = e.meta && e.meta.icon;
+    return `<span class="avatar" style="background:hsl(${hue(host)} 75% 62%)">${icon ? `<img alt="" src="data:image/png;base64,${esc(icon)}">` : letter}</span>`;
+  }
+
+  function mainHtml() {
+    const nb = S.vault.notebooks().find(n => n.id === S.nbId);
+    if (!nb || !S.data) return `<div class="empty" style="margin:auto">${S.vault.notebooks().length ? '← 選一本筆記本' : ''}</div>`;
+    const list = entriesShown(), total = (S.data.entries || []).length;
+    const rows = list.map(e => `<div class="entry ${S.picked.has(e.id) ? 'sel' : ''}" data-act="${S.selecting ? 'pick' : 'entryMenu'}" data-id="${esc(e.id)}">
+        ${S.selecting ? `<input type="checkbox" ${S.picked.has(e.id) ? 'checked' : ''} tabindex="-1">` : avatarHtml(e)}
+        <div class="tx"><div class="u">${esc(shortUrl(e.url))}</div>${e.memo ? `<div class="m">${esc(e.memo)}</div>` : ''}
+        ${(e.user || e.pw) ? `<div class="a">${e.user ? '👤 ' + esc(e.user) : ''}${e.pw ? ' 🔑 ••••••' : ''}</div>` : ''}</div></div>`).join('');
+    return `<div class="pane-head"><h2 style="color:${notebookColor(nb)}">${esc(nb.name)}</h2>
+        <button class="btn small" data-act="toggleNotes">${S.notesOpen ? '收起筆記' : '筆記'}</button>
+        <button class="btn small" data-act="mainMenu">⋯</button></div>
+      ${S.notesOpen ? `<div class="notes"><textarea id="notesBox" placeholder="這本筆記本的筆記…">${esc(S.data.notes || '')}</textarea></div>` : ''}
+      <div class="pane-head" style="padding-top:0"><input class="search" id="entrySearch" placeholder="搜尋網址 / 備註 / 帳號（${total} 筆）" value="${esc(S.q)}">
+        <button class="btn small" data-act="toggleSort" title="排序方向">${S.data.sort === 'desc' ? 'Z→A' : 'A→Z'}</button></div>
+      ${S.selecting ? `<div class="pane-head" style="padding-top:0"><span class="muted small" style="flex:1">已選 ${S.picked.size} 筆</span>
+        <button class="btn small danger" data-act="deletePicked" ${S.picked.size ? '' : 'disabled'}>刪除</button><button class="btn small" data-act="endSelect">完成</button></div>` : ''}
+      <div class="scroll">${rows || `<div class="empty">${q(S.q) ? '沒有符合的網址' : '這本還沒有網址，按右下角 ＋ 新增，或用右上 ⋯ →「批次貼上」'}</div>`}</div>
+      ${S.selecting ? '' : '<button class="fab" data-act="addEntry" aria-label="新增網址">＋</button>'}`;
+    function q(s) { return String(s).trim() !== ''; }
+  }
+
+  /* ───────── 動作 ───────── */
+  const ACT = {
+    back() { S.nbId = null; S.data = null; S.picked.clear(); S.selecting = false; render(true); },
+    lock() { if (S.vault.unlocked) lockNow(false); else toast('目前就是鎖定狀態'); },
+    async syncNow() {
+      if (!S.user) return settingsSheet();
+      toast('同步中…'); await S.sync.syncNow();
+    },
+    settings() { return settingsSheet(); },
+
+    async createVault() {
+      const pw = await askText('設定主密碼', '主密碼（至少 6 個字元）', '', { type: 'password', hint: '忘記主密碼只能用救援碼重設；兩者都丟了就無法救回。' });
+      if (pw == null) return;
+      try { Vault.checkNewPassword(pw); } catch (e) { return toast(e.message); }
+      const pw2 = await askText('再輸入一次主密碼', '確認主密碼', '', { type: 'password' });
+      if (pw2 == null) return;
+      if (pw2 !== pw) return toast('兩次輸入不一樣');
+      toast('建立中…', 6000);
+      const recovery = await S.vault.create(pw);
+      await showRecovery(recovery);
+      afterUnlock(); render(true); touched();
+    },
+    async restoreCloud() { return settingsSheet('cloud'); },
+    importFiles() { pickFiles(); },
+
+    async addNb() {
+      const name = await askText('新增筆記本', '名稱（名稱是明文，不用密碼就看得到）', ''); if (name == null) return;
+      await S.vault.addNotebook(name); render(); touched();
+    },
+    async openNb(el) {
+      if (!(await ensureUnlocked())) return;
+      S.nbId = el.dataset.id; S.q = ''; S.picked.clear(); S.selecting = false;
+      try { S.data = await S.vault.loadNotebook(S.nbId); } catch (e) { toast(e.message, 4000); S.nbId = null; S.data = null; }
+      render(true);
+    },
+    async nbMenu(el) {
+      const id = el.dataset.id, nb = S.vault.notebooks().find(n => n.id === id), all = S.vault.notebooks(), i = all.findIndex(n => n.id === id);
+      const r = await menuSheet(nb.name, [{ id: 'rename', label: '改名' }, { id: 'color', label: '變更顏色' },
+        ...(i > 0 ? [{ id: 'up', label: '往上移' }] : []), ...(i < all.length - 1 ? [{ id: 'down', label: '往下移' }] : []),
+        { id: 'del', label: '刪除這本筆記本', danger: true }]);
+      if (r === 'rename') { const n = await askText('改名', '新名稱', nb.name); if (n != null) { await S.vault.renameNotebook(id, n); render(); touched(); } }
+      else if (r === 'color') {
+        const c = await sheet(`<h3>選顏色</h3><div class="colors">${PALETTE.map(([nm, c]) => `<button data-r="${c}" title="${nm}" style="background:${c}" class="${notebookColor(nb) === c ? 'on' : ''}"></button>`).join('')}</div>
+          <div class="actions"><button class="btn" data-r="">取消</button></div>`, { setup: (ov, close) => ov.addEventListener('click', e => { const b = e.target.closest('[data-r]'); if (b) close(b.dataset.r || null); }) });
+        if (c) { await S.vault.setNotebookColor(id, c); render(); touched(); }
+      }
+      else if (r === 'up' || r === 'down') {
+        const ids = all.map(n => n.id); ids.splice(i, 1); ids.splice(r === 'up' ? i - 1 : i + 1, 0, id);
+        await S.vault.reorderNotebooks(ids); render(); touched();
+      }
+      else if (r === 'del') await deleteNotebooks([id]);
+    },
+
+    toggleNotes() { S.notesOpen = !S.notesOpen; render(false); },
+    async toggleSort() { S.data.sort = S.data.sort === 'desc' ? 'asc' : 'desc'; await saveCurrent(); render(false); },
+    async addEntry() { await editEntry(null); },
+    async entryMenu(el) {
+      const e = S.data.entries.find(x => x.id === el.dataset.id); if (!e) return;
+      const items = [];
+      if (U.isHttp(e.url)) items.push({ id: 'open', label: '開啟網站' });
+      if (e.user) items.push({ id: 'cu', label: '複製帳號' });
+      if (e.pw) items.push({ id: 'cp', label: '複製密碼（30 秒後自動清除）' }, { id: 'show', label: '顯示密碼' });
+      items.push({ id: 'edit', label: '編輯' }, { id: 'del', label: '刪除', danger: true });
+      const r = await menuSheet(shortUrl(e.url) || '(空白網址)', items);
+      if (r === 'open') window.open(U.fullUrl(e.url), '_blank', 'noopener');
+      else if (r === 'cu') { await copyText(e.user); toast('已複製帳號'); }
+      else if (r === 'cp') { await copyText(e.pw, 30000); toast('已複製密碼，30 秒後清除剪貼簿'); }
+      else if (r === 'show') await sheet(`<h3>${esc(shortUrl(e.url))}</h3><div class="field"><span>帳號</span><div class="recovery" style="font-size:16px">${esc(e.user || '（空）')}</div></div>
+          <div class="field"><span>密碼</span><div class="recovery" style="font-size:16px">${esc(e.pw)}</div></div><div class="actions"><button class="btn" data-r="x">關閉</button></div>`,
+        { setup: (ov, close) => ov.addEventListener('click', ev => { if (ev.target.closest('[data-r]')) close(); }) });
+      else if (r === 'edit') await editEntry(e);
+      else if (r === 'del') {
+        if (await confirmBox('刪除網址', `確定刪除「${esc(shortUrl(e.url))}」？`, '刪除', true)) {
+          S.data.entries = S.data.entries.filter(x => x.id !== e.id); await saveCurrent(); render(false);
+        }
+      }
+    },
+    pick(el) { const id = el.dataset.id; if (S.picked.has(id)) S.picked.delete(id); else S.picked.add(id); render(false); },
+    endSelect() { S.selecting = false; S.picked.clear(); render(false); },
+    async deletePicked() {
+      if (!S.picked.size) return;
+      if (!(await confirmBox('刪除選取的網址', `確定刪除 ${S.picked.size} 筆？`, '刪除', true))) return;
+      S.data.entries = S.data.entries.filter(x => !S.picked.has(x.id)); S.picked.clear(); S.selecting = false;
+      await saveCurrent(); render(false);
+    },
+    async mainMenu() {
+      const r = await menuSheet('筆記本選單', [{ id: 'bulk', label: '批次貼上網址' }, { id: 'select', label: '多選（可一次刪除）' },
+        { id: 'lock', label: '鎖定' }]);
+      if (r === 'bulk') await bulkPaste(); else if (r === 'select') { S.selecting = true; render(false); } else if (r === 'lock') lockNow(false);
+    },
+  };
+
+  async function saveCurrent() {
+    if (!S.nbId || !S.data) return;
+    try { await S.vault.saveNotebook(S.nbId, S.data); touched(); }
+    catch (e) { toast('儲存失敗：' + e.message, 4000); }
+  }
+  const newId = () => Array.from(C.getRandom(8), b => b.toString(16).padStart(2, '0')).join('');
+
+  async function editEntry(e) {
+    const isNew = !e, cur = e || { id: newId(), url: '', memo: '', user: '', pw: '', added: Math.floor(Date.now() / 1000) };
+    const r = await sheet(`<h3>${isNew ? '新增網址' : '編輯網址'}</h3>
+      <label class="field"><span>網址</span><input id="f_url" value="${esc(cur.url)}" inputmode="url" autocapitalize="off" autocomplete="off" placeholder="example.com"></label>
+      <label class="field"><span>備註</span><input id="f_memo" value="${esc(cur.memo)}" autocomplete="off"></label>
+      <label class="field"><span>帳號（選填）</span><input id="f_user" value="${esc(cur.user)}" autocapitalize="off" autocomplete="off"></label>
+      <label class="field"><span>密碼（選填）</span><input id="f_pw" type="password" value="${esc(cur.pw)}" autocomplete="new-password"></label>
+      <div class="row"><button class="btn small" data-r="gen" type="button">產生隨機密碼</button><button class="btn small" data-r="eye" type="button">顯示 / 隱藏密碼</button></div>
+      <div class="actions"><button class="btn" data-r="">取消</button><button class="btn primary" data-r="ok">儲存</button></div>`,
+      { sticky: true, setup: (ov, close) => ov.addEventListener('click', ev => {
+        const b = ev.target.closest('[data-r]'); if (!b) return;
+        const pw = ov.querySelector('#f_pw');
+        if (b.dataset.r === 'eye') pw.type = pw.type === 'password' ? 'text' : 'password';
+        else if (b.dataset.r === 'gen') {
+          const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*';
+          pw.value = Array.from(C.getRandom(18), x => chars[x % chars.length]).join(''); pw.type = 'text';
+        }
+        else if (b.dataset.r === 'ok') close({ url: ov.querySelector('#f_url').value.trim(), memo: ov.querySelector('#f_memo').value.trim(), user: ov.querySelector('#f_user').value.trim(), pw: pw.value });
+        else close(null);
+      }) });
+    if (!r) return;
+    if (!r.url && !r.memo) return toast('至少填網址或備註');
+    Object.assign(cur, r);
+    if (isNew) S.data.entries.push(cur);
+    await saveCurrent(); render(false);
+  }
+
+  async function bulkPaste() {
+    const t = await sheet(`<h3>批次貼上網址</h3><div class="small muted">一行一個網址；網址前後的文字會當備註。已存在的網址會略過。</div>
+      <label class="field"><textarea id="bulk" rows="9" placeholder="https://github.com 程式碼倉庫&#10;公司後台 https://admin.example.com"></textarea></label>
+      <div class="actions"><button class="btn" data-r="">取消</button><button class="btn primary" data-r="ok">加入</button></div>`,
+      { sticky: true, setup: (ov, close) => ov.addEventListener('click', ev => { const b = ev.target.closest('[data-r]'); if (b) close(b.dataset.r === 'ok' ? ov.querySelector('#bulk').value : null); }) });
+    if (!t) return;
+    const have = new Set(S.data.entries.map(e => (e.url || '').trim().toLowerCase()));
+    let n = 0;
+    for (const [url, memo] of U.parseBulk(t)) {
+      if (have.has(url.toLowerCase())) continue;
+      have.add(url.toLowerCase());
+      S.data.entries.push({ id: newId(), url, memo, user: '', pw: '', added: Math.floor(Date.now() / 1000) }); n++;
+    }
+    if (n) { await saveCurrent(); render(false); }
+    toast(n ? `已加入 ${n} 筆` : '沒有新的網址可加入');
+  }
+
+  async function deleteNotebooks(ids) {
+    const withContent = [];
+    for (const id of ids) if (await S.vault.hasContent(id)) withContent.push(id);
+    const names = ids.map(id => (S.vault.notebooks().find(n => n.id === id) || {}).name).join('、');
+    if (!(await confirmBox('刪除筆記本', `確定刪除「${esc(names)}」？${withContent.length ? '<br>裡面的資料會一併刪除（其他裝置同步後也會刪除），無法復原。' : ''}`, '刪除', true))) return;
+    if (withContent.length && Date.now() > S.deleteGraceUntil) {
+      if (!(await askPassword('刪除需要驗證主密碼', { verifyOnly: true }))) return;
+      S.deleteGraceUntil = Date.now() + 180000;
+    }
+    for (const id of ids) { await S.vault.deleteNotebook(id); if (S.nbId === id) { S.nbId = null; S.data = null; } }
+    render(); touched(); toast('已刪除');
+  }
+
+  /* ───────── 救援碼 / 設定 / 匯入匯出 ───────── */
+  async function showRecovery(code) {
+    await sheet(`<h3>請保存你的救援碼</h3><div class="note-box warn">忘記主密碼時，只有這組救援碼能救回資料。<b>只會顯示這一次</b>，請抄下來或存進密碼管理器，不要拍照放雲端相簿。</div>
+      <div class="recovery">${esc(code)}</div>
+      <label class="row small"><input type="checkbox" id="ok"> 我已經安全地保存好了</label>
+      <div class="actions"><button class="btn" data-r="copy">複製</button><button class="btn primary" data-r="done" id="done" disabled>完成</button></div>`,
+      { sticky: true, noFocus: true, setup: (ov, close) => {
+        const cb = ov.querySelector('#ok'), done = ov.querySelector('#done');
+        cb.addEventListener('change', () => { done.disabled = !cb.checked; });
+        ov.addEventListener('click', async ev => { const b = ev.target.closest('[data-r]'); if (!b) return;
+          if (b.dataset.r === 'copy') { await copyText(code); toast('已複製（用完請清掉剪貼簿）'); } else if (!done.disabled) close(); });
+      } });
+  }
+
+  async function settingsSheet(focus) {
+    const v = S.vault;
+    const cloud = S.user
+      ? `<div class="note-box">已登入：<b>${esc(S.user.email || '')}</b></div>${syncBoxHtml()}
+         <div class="row"><button class="btn" data-r="syncNow">立即同步</button><button class="btn" data-r="signout">登出雲端</button></div>`
+      : `<div class="small muted">用 WealthMatrix / VaultMe 同一組 Supabase 帳號登入（這是雲端帳號密碼，<b>不是</b>主密碼）。雲端只存密文。</div>
+         <label class="field"><span>電子郵件</span><input id="cl_mail" type="email" autocomplete="username"></label>
+         <label class="field"><span>雲端帳號密碼</span><input id="cl_pw" type="password" autocomplete="current-password"></label>
+         <div class="row"><button class="btn primary" data-r="signin">登入並同步</button></div>`;
+    const sec = v.isSetup ? `<h4>安全</h4><div class="row">
+        <button class="btn" data-r="chpw">更改主密碼</button><button class="btn" data-r="newrec">重新產生救援碼</button></div>
+        <label class="field"><span>閒置自動鎖定</span><select id="autolock">${[[0, '不自動鎖定'], [1, '1 分鐘'], [3, '3 分鐘'], [5, '5 分鐘'], [15, '15 分鐘'], [60, '1 小時']].map(([m, l]) => `<option value="${m}" ${S.cfg.autolock === m ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+        <h4>備份</h4><div class="row"><button class="btn" data-r="export">下載加密備份檔</button></div>
+        <div class="small muted">備份檔內容仍是密文，需要主密碼或救援碼才能開。建議偶爾下載一份放在別處。</div>
+        <h4>危險區</h4><div class="row"><button class="btn danger" data-r="wipe">清除這台裝置上的所有資料</button></div>
+        <div class="small muted">只清本機；雲端的資料不受影響（之後可再從雲端還原）。</div>` : '';
+    const r = await sheet(`<h3>設定</h3><h4>雲端同步</h4>${cloud}${sec}
+        <h4>關於</h4><div class="small muted">NoteVault PWA ${APP_VERSION} · 加密：scrypt + AES-256-GCM（與桌面版相同格式）</div>
+        <div class="actions"><button class="btn" data-r="">關閉</button></div>`,
+      { noFocus: !!S.user, setup: (ov, close) => {
+        ov.addEventListener('click', e => { const b = e.target.closest('[data-r]'); if (b) close({ act: b.dataset.r, mail: (ov.querySelector('#cl_mail') || {}).value, pw: (ov.querySelector('#cl_pw') || {}).value }); });
+        const sel = ov.querySelector('#autolock'); if (sel) sel.addEventListener('change', () => { S.cfg.autolock = +sel.value; lsSet('notevault.cfg', S.cfg); toast('已設定'); });
+      } });
+    if (!r || !r.act) return;
+    if (r.act === 'signin') { if (!r.mail || !r.pw) return toast('請填寫電子郵件與密碼'); return cloudSignIn(r.mail.trim(), r.pw); }
+    if (r.act === 'signout') return cloudSignOut();
+    if (r.act === 'syncNow') { toast('同步中…'); return S.sync.syncNow(); }
+    if (r.act === 'chpw') return changePassword();
+    if (r.act === 'newrec') return newRecovery();
+    if (r.act === 'export') return exportBackup();
+    if (r.act === 'wipe') return wipeLocal();
+  }
+  async function changePassword() {
+    const old = await askText('更改主密碼', '目前的主密碼', '', { type: 'password' }); if (old == null) return;
+    if (!(await S.vault.verifyPassword(old))) return toast('目前的密碼不正確');
+    const n1 = await askText('更改主密碼', '新的主密碼（至少 6 個字元）', '', { type: 'password' }); if (n1 == null) return;
+    const n2 = await askText('更改主密碼', '再輸入一次新密碼', '', { type: 'password' }); if (n2 == null) return;
+    if (n1 !== n2) return toast('兩次輸入不一樣');
+    try { toast('處理中…', 6000); await S.vault.changePassword(old, n1); touched(); toast('主密碼已更改'); } catch (e) { toast(e.message, 4000); }
+  }
+  async function newRecovery() {
+    const pw = await askText('重新產生救援碼', '輸入主密碼確認', '', { type: 'password', hint: '舊的救援碼會立刻失效。' }); if (pw == null) return;
+    try { const code = await S.vault.newRecoveryKey(pw); touched(); await showRecovery(code); } catch (e) { toast(e instanceof WrongPassword ? '密碼錯誤' : e.message, 4000); }
+  }
+  async function exportBackup() {
+    const text = await S.vault.exportBundle();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    a.download = `notevault-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    toast('已下載加密備份檔');
+  }
+  async function wipeLocal() {
+    const t = await askText('清除這台的所有資料', '輸入「清除」確認', '', { hint: '主密碼與所有筆記本會從這台裝置移除。若雲端沒有備份就救不回來。' });
+    if (t !== '清除') return;
+    await S.vault.wipeEverything(); if (S.sync && S.user) { await cloudSignOut(); }
+    S.nbId = null; S.data = null; lsSet('notevault.sync', null); render(true); toast('已清除');
+  }
+  function pickFiles() {
+    const inp = $('#filePick'); inp.value = '';
+    inp.onchange = async () => {
+      try {
+        const files = [...inp.files]; if (!files.length) return;
+        const bundle = files.find(f => /\.json$/i.test(f.name) && f.name.toLowerCase() !== 'vault.json');
+        if (bundle) { await S.vault.importBundle(await bundle.text()); }
+        else {
+          const vj = files.find(f => f.name.toLowerCase() === 'vault.json');
+          if (!vj) return toast('請同時選 vault.json 和 nb_*.dat（或選一個備份檔）', 4000);
+          const blobs = {};
+          for (const f of files) { const m = /^nb_([0-9a-f]+)\.dat$/i.exec(f.name); if (m) blobs[m[1]] = new Uint8Array(await f.arrayBuffer()); }
+          await S.vault.importFiles(await vj.text(), blobs);
+        }
+        toast('匯入完成，請輸入主密碼解鎖', 3500); render(true); touched();
+      } catch (e) { toast('匯入失敗：' + (e.message || e), 4500); }
+    };
+    inp.click();
+  }
+
+  function afterUnlock() { bumpActive(); needSyncAfterUnlock(); }
+
+  /* ───────── 事件 ───────── */
+  document.addEventListener('click', ev => {
+    const el = ev.target.closest('[data-act]'); if (!el || el.closest('.overlay')) return;
+    ev.stopPropagation();
+    const fn = ACT[el.dataset.act]; if (fn) Promise.resolve(fn(el, ev)).catch(e => toast(e.message || String(e), 4000));
+  });
+  document.addEventListener('input', ev => {
+    if (ev.target.id === 'nbSearch') { S.nbQ = ev.target.value; const sc = $('.side .scroll'); const pos = ev.target.selectionStart; $('.side').innerHTML = sideHtml(); const n = $('#nbSearch'); n.focus(); n.setSelectionRange(pos, pos); }
+    else if (ev.target.id === 'entrySearch') { S.q = ev.target.value; const pos = ev.target.selectionStart; $('.main').innerHTML = mainHtml(); const n = $('#entrySearch'); n.focus(); n.setSelectionRange(pos, pos); }
+    else if (ev.target.id === 'notesBox') { S.notesFocused = true; clearTimeout(S.notesTimer); const val = ev.target.value; S.notesTimer = setTimeout(async () => { S.data.notes = val; await saveCurrent(); S.notesFocused = false; }, 700); }
+  });
+  addEventListener('keydown', ev => { if (ev.key === 'Escape') { const ov = document.querySelector('.overlay:last-child'); if (ov && ov.close) ov.close(undefined); } });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { S.hiddenAt = Date.now(); if (S.sync && S.user) S.sync.flush(); }
+    else {
+      if (S.hiddenAt && S.cfg.autolock > 0 && S.vault.unlocked && Date.now() - S.hiddenAt > Math.min(S.cfg.autolock, 2) * 60000) lockNow(false);
+      if (S.sync && S.user) S.sync.syncNow();
+    }
+  });
+  addEventListener('online', () => { if (S.sync && S.user) S.sync.syncNow(); });
+  setInterval(() => { if (S.sync && S.user && !document.hidden) S.sync.syncNow(); }, 5 * 60000);
+
+  /* ───────── 啟動 ───────── */
+  async function boot() {
+    try {
+      S.vault = await Vault.open(window.NVCloud.idbStore('notevault'));
+    } catch (e) {
+      document.body.innerHTML = `<div class="welcome"><h1>無法開啟本機儲存</h1><div class="muted">${esc(e.message || e)}<br>請確認不是無痕模式，且瀏覽器允許網站儲存資料。</div></div>`; return;
+    }
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    initCloud();
+    render(true);
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+    window.__NV = S;                                   // 除錯 / 自動化測試用
+  }
+  boot();
+})();

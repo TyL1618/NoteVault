@@ -70,7 +70,7 @@
 - 網址儲存使用者輸入的原樣（可能沒有 `https://`）；開啟 / 抓預覽 / 排序時才 `full_url()` 補 scheme；只允許開 http/https。
 - 預覽「縮圖」只抓 `og:image` / favicon，沒有真正的網頁截圖（需要內嵌 QtWebEngine，exe 會多 150 MB+，暫不做）。
 - 預覽抓取會連到該網站（IP 會被對方看到）；只有使用者點選時才抓，同一次執行同一筆只抓一次。
-- 沒做：全域跨筆記本搜尋（要先解鎖全部）、自動閒置鎖定、雲端同步。
+- 沒做：全域跨筆記本搜尋（要先解鎖全部）、自動閒置鎖定。（雲端同步 v0.2.0 已做，見 §10）
 
 - **PyQt 的 `QListWidgetItem.setData(role, dict)` 會把 dict 轉成 QVariantMap 並「複製」**，之後從 `item.data()` 拿到的是複本，改它不會改到真正的資料（v0.1.0 的「編輯網址」就因此存不進去，v0.1.1 修掉）。所以 `EntryList` 的項目只存 id，用 `entry()` / `entry_of()` 回查原始 dict；`tests/test_window.py::test_edit_entry_persists` 守著。
 - 筆記本清單由 `widgets.NotebookDelegate` 自繪：**點選（青色高亮）** 與 **開啟中（`OPEN_ROLE`，粉紅框 + 「開啟中」標籤）** 是兩個獨立狀態——右邊顯示 A、左邊單擊 C 時，A 有粉紅框、C 是青色高亮。
@@ -80,8 +80,63 @@
 - 標題列目前是「做法 A」（只改色）。若要完全自繪（把按鈕放進標題列），需 frameless + 處理 `WM_NCHITTEST` 才能保留拖曳 / 貼邊分割 / 縮放，工作量大，尚未做。
 
 ## 9. 變更紀錄
+- 2026-11-30 v0.2.0：**雲端同步 + PWA**。桌面版新增雲端同步（設定 → 雲端同步 / 狀態列；新電腦可「從雲端還原」）；新增手機 / 電腦網頁版 `docs/`；新增無狀態合併（`cloudmerge.py` ↔ `nvmerge.js`）；`vault.json` 與筆記本內容多了向下相容的同步欄位；Python 與 JS 共用測試資料。詳見 §10。
 - 2026-11-30 v0.1.3：筆記本清單可多選（Ctrl / Shift）一次刪除；刪除驗證一次後 3 分鐘內免再輸入；修正按「刪除」按鈕會讓選取高亮消失；確認框改中文按鈕（`dialogs.confirm`）。
 - 2026-11-30 v0.1.2：筆記本固定顏色標記（色點 + 左側淡染，右鍵可改色）、筆記本搜尋框。
 - 2026-11-30 v0.1.1：筆記本清單「開啟中」粉紅框與點選高亮分開；點其他地方取消高亮；自訂縮圖（貼上截圖 / 選圖片檔）；修掉「編輯網址存不進去」的 bug。
 - 2026-11-30：標題列配色（`winstyle.py`），Win11 上與介面融為一體。
 - 2026-11-30：v0.1.0 初版——加密筆記本、救援碼、網址清單（主網域排序）、預覽、多選複製、筆記、批次貼上、備份。
+
+## 10. 雲端同步與 PWA（v0.2.0）
+
+**目的**：換電腦 / 電腦壞掉救得回來、手機也能用、多台不衝突。桌面版（PyQt）與手機 / 電腦網頁版（PWA，`docs/`）**並存**，兩邊是同一套格式、同一套協定，用同一個雲端。
+
+### 10.1 架構
+- **雲端**：與 WealthMatrix / VaultMe / WorkPulse **同一個 Supabase 專案與帳號**，自己一張表 `notevault(uid, key, payload, rev, updated)`（建表 SQL：`tools/notevault_cloud.sql`，RLS 只能讀寫 `auth.uid() = uid`，**RLS 必須維持開啟、關閉公開註冊**）。URL 與 publishable key 寫在 `cloudsync.py` / `docs/app.js`（公開值）。
+- **一個檔案一列**：`key='vault'` = 索引 JSON（不含這台的 `settings`）；`key='nb:<id>'` = 筆記本密文 base64（和 `nb_<id>.dat` 位元相同）。**雲端只有密文，主密碼與 DEK 從不上傳。** 筆記本名稱在索引裡是明文（和本機設計一致），所以 Supabase 後台看得到筆記本名稱。
+- **PWA 與桌面版位元相容**：scrypt（n=2^15,r=8,p=1，參數記在 `vault.json` 的 `pw_kdf` / `rec_kdf`）→ AES-256-GCM 包 DEK；JS 自己實作 scrypt（Web Crypto 沒有），`tests/js/crypto.test.js` 用 Python `hashlib.scrypt` 的答案與桌面版真實產生的檔案驗證。PWA 可以直接匯入桌面版的 `vault.json` + `nb_*.dat`（不用重新加密）。
+- **離線優先**：兩邊都先存本機，登入雲端後才同步；沒登入完全不連網。PWA 有 Service Worker（網路優先、離線退回快取）。
+
+### 10.2 檔案
+| 檔案 | 用途 |
+|---|---|
+| `cloudmerge.py` ↔ `docs/nvmerge.js` | **無狀態合併**（純函式，兩份行為必須完全一致）：`stamp_notebook`（蓋時間戳）/ `merge_notebook` / `merge_index` |
+| `cloudsync.py` ↔ `docs/nvsync.js` | 同步引擎（同一個演算法）：Python 用 `urllib` 直接呼叫 Supabase REST/Auth（零新套件）；JS 用注入的 transport |
+| `cloudui.py` | 桌面版：背景同步控制器（防抖 1.5 秒、每 5 分鐘、背景執行緒）、登入 / 狀態對話框、衝突選擇、新電腦「從雲端還原」 |
+| `vault.py` ↔ `docs/nvvault.js` | 加密儲存層；Python 版新增同步用低階介面（`sync_index` / `apply_index` / `adopt_index` / `read_blob` / `write_blob` / `merge_remote_blob`），所有公開方法用 `RLock`（同步在背景執行緒） |
+| `docs/nvcrypto.js` `nvurl.js` `nvcloud.js` `app.js` `app.css` `index.html` `sw.js` `manifest.json` | PWA：加密原語 / 網址排序（同 `urltools.py`）/ Supabase 傳輸 + IndexedDB / 介面 / 離線快取 |
+| `tests/fixtures/merge_cases.json` `tools/make_merge_fixture.py` | Python 產生、兩邊共用的合併測試資料（173 組，含隨機模擬；改合併規則才重跑） |
+| `tests/fixtures/compat/` `tools/make_compat_fixture.py` | 桌面版產生的**測試用**假密碼庫（密碼 `test-password-123`，不是真資料）＋ scrypt 標準答案 |
+| `tests/js/*.test.js`、`tests/test_cloudmerge.py` `test_cloudsync.py` `test_window_cloud.py` | 測試（`run_tests.bat` 會一起跑；JS 需要 Node 20+） |
+
+### 10.3 合併規則（不丟資料、可交換、可重複套用：merge(a,b)==merge(b,a)，merge(merge(a,b),a)==merge(a,b)）
+筆記本是密文，伺服器合併不了，所以每筆資料自帶時間戳，兩份直接合併，不需要保存「上次同步的明文快照」：
+- **網址**：`u`＝最後修改時間(ms)、`p`＝「我是從哪個版本改的」（修改前的 `u`）。刪除留**墓碑** `tomb:[{id,u,p}]`（保留 180 天）。存檔時由 `Vault.save_notebook(stamp=True)` 比對上次存的內容自動蓋章（介面程式不用管）；`meta`（網站預覽快取）不算修改。
+- **同一筆兩台都改**：較新的留下；若較新那份的 `p` 早於較舊那份的 `u`（＝不是看過對方版本才改的）→ 較舊的存成 id=`<原id>~c<u>`、備註前綴「【衝突備份】」的副本（確定性 id，所以重複合併不會再生）。**編輯勝過刪除**：刪除墓碑的 `p` 早於存活版本的 `u`＝有人在刪除後（對舊版）編輯過 → 保留。
+- **筆記文字**：`notes_u`/`notes_p` 同理；衝突時「較新版 + 分隔線 + 另一版」，不會重複附加。
+- **索引**：筆記本逐本合併（名稱 / 顏色以 `nu` 較新者為準；刪除是 `deleted_nbs` 墓碑，永不復活）；`pw_u`/`rec_u` 各自決定用哪一組密碼 / 救援碼包裝（A 換密碼、B 換救援碼兩個都保留）；順序以 `order_u` 較新者為準；`settings` 不同步。`vault_id` 不同 → `VaultMismatch`，**絕不合併**。
+- 欄位都向下相容：舊資料沒有 `u/p/vault_id…` 視為 0，`Vault._ensure_sync_fields` 載入時補上並存檔（舊版程式讀新檔案會忽略多出來的欄位）。
+- 平手（時間完全相同、內容不同）用內容字串排序決定；Python 與 JS 對「非 BMP 字元（emoji）」的字串比較順序不同，只影響這種幾乎不可能發生的平手。
+
+### 10.4 同步演算法（`Syncer` / `createSync`，逐檔案）
+本機記錄每個 key 上次同步的 `{rev, hash}`（`cloud_sync.json` / localStorage `notevault.sync`）。每次：先 `list()` 取遠端版本號 → 先同步索引（取得墓碑）→ 清掉已刪筆記本的雲端列 → 逐本同步。單一 key：
+1. 雲端沒有 → `insert`（重複鍵就重來）。
+2. 雲端版本比上次同步新：本機沒改 → 直接採用雲端（**不需要金鑰**）；本機也改過 → 需要已解鎖才能合併（沒解鎖就回報 `needunlock`，解鎖後自動補做）→ 合併後若與雲端內容不同再寫回。
+3. 雲端沒變、本機改了 → `UPDATE … WHERE rev = 我讀到的`；0 列 = 被別台搶先 → 重讀、合併、再寫（最多 5 次）。
+- **新裝置沒有密碼庫 → 直接下載雲端的**，不會建立新的去覆蓋；**兩邊是不同密碼庫 → `mismatch`，兩邊都不動**，讓使用者選「改用雲端 / 用本機覆蓋雲端 / 先不動」（覆蓋要再確認）。
+- 為什麼 `Vault.save_notebook(stamp=False)`（合併結果）**不更新** `_last`：`_last` 要代表「介面看到的那一版」，否則介面尚未重新載入就存檔，會把雲端的修改誤判成自己的修改而蓋回去。介面在收到同步完成通知時：若使用者正在打字（`view._dirty`）就先存檔、不重新載入；否則重新載入被改到的那本。
+
+### 10.5 PWA 使用 / 部署
+- 檔案在 `docs/`（純靜態，無建置）：GitHub Pages 來源 `main` 的 `/docs`，或丟到任何靜態主機。⚠ 本 repo 目前是**私有**，GitHub Pages 對私有 repo 需要付費方案；可把 repo 改公開（程式碼本身沒有祕密，資料都是密文）或另開只放 `docs/` 的公開 repo。**尚未部署。**
+- 第一次：到 Supabase SQL Editor 執行 `tools/notevault_cloud.sql` 建表；PWA 設定裡用雲端帳號登入。手機：用瀏覽器開網址 →「加到主畫面」。
+- PWA 功能：建立 / 匯入（桌面版檔案或備份檔）/ 從雲端還原、筆記本 CRUD + 顏色 + 排序、網址清單（主網域排序、搜尋、批次貼上、多選刪除、複製帳密 30 秒後清剪貼簿、隨機密碼產生）、筆記、閒置自動鎖定（預設 5 分鐘；背景超過 2 分鐘回來也鎖）、改主密碼 / 重產救援碼、下載加密備份。
+- PWA **沒有**：網站預覽抓取（瀏覽器 CORS 不允許；只顯示桌面版已存在 `meta.icon` 的小圖示）、自訂縮圖顯示 / 編輯、指紋解鎖、拖曳排序（用選單「往上 / 往下移」）。
+- 改了 `docs/` 內任何檔案要把 `sw.js` 的 `CACHE` 版號 +1。
+
+### 10.6 已知限制 / 沒驗證到的
+- **還沒對真的 Supabase 跑過**：所有測試用記憶體假雲端與本機假 Supabase HTTP 伺服器；PostgREST 的實際行為（例如 `Prefer: return=representation` 的 PATCH 在 0 列時回 `[]`）依文件實作。第一次實機同步後請確認 `notevault` 表出現 `vault` 與 `nb:*` 列，且手機 / 電腦互相看得到修改。
+- **還沒在實體手機驗證**「加到主畫面」與 Service Worker（內嵌瀏覽器的 127.0.0.1 不能註冊 SW）。
+- scrypt（32 MiB）在手機純 JS 約 1~4 秒（電腦 Node 約 0.5 秒），解鎖時會有等待；若太慢可改 PBKDF2（需桌面版配合，因為 DEK 包裝格式要變）。
+- 雲端不是唯一備份：Supabase 免費方案專案閒置會暫停，請偶爾下載加密備份（PWA 設定 / 桌面版設定）並另外保存救援碼。
+- 單一筆記本太大（含很多自訂縮圖 base64）時上傳整個密文會變慢；之後可把縮圖拆成獨立列。
+- 桌面版把雲端登入的 refresh token 存在 `%AppData%\NoteVault\cloud.json`（不存密碼；該 token 只能讀寫你自己的密文列）；PWA 存在瀏覽器 localStorage。

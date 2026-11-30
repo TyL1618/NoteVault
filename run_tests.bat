@@ -26,6 +26,15 @@ if "%RC%"=="1" goto :end
 python -m pytest %*
 set "RC=%errorlevel%"
 
+REM PWA (docs\*.js) tests need Node.js 20+; skipped with a notice when node is not installed
+where node >nul 2>nul
+if errorlevel 1 goto :no_node
+node --test "tests/js/*.test.js"
+if errorlevel 1 set "RC=1"
+goto :end
+:no_node
+echo [skip] Node.js not found - PWA tests not run
+
 :end
 if not defined NO_PAUSE pause
 exit /b %RC%
