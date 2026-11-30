@@ -1,0 +1,491 @@
+"""對話框：第一次設定密碼、救援碼、驗證密碼、忘記密碼、網址編輯、批次貼上、設定。"""
+from __future__ import annotations
+
+import shutil
+import time
+from pathlib import Path
+
+from PyQt6.QtCore import Qt, QUrl
+from PyQt6.QtGui import QDesktopServices, QGuiApplication
+from PyQt6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+                             QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget)
+
+import urltools
+from theme import Colors, Fonts
+from vault import MIN_PASSWORD_LEN, BadRecoveryKey, Vault, VaultError, WrongPassword
+
+
+def _btn(text: str, cls: str = "", tip: str = "") -> QPushButton:
+    b = QPushButton(text)
+    if cls:
+        b.setProperty("cls", cls)
+    if tip:
+        b.setToolTip(tip)
+    b.setCursor(Qt.CursorShape.PointingHandCursor)
+    return b
+
+
+def _title(text: str) -> QLabel:
+    lab = QLabel(text)
+    lab.setStyleSheet("font-size:20px; font-weight:bold; background:transparent;")
+    return lab
+
+
+def _hint(text: str, color: str = Colors.TEXT_SECONDARY) -> QLabel:
+    lab = QLabel(text)
+    lab.setWordWrap(True)
+    lab.setStyleSheet(f"color:{color}; font-size:13px; background:transparent;")
+    return lab
+
+
+class PasswordEdit(QWidget):
+    """密碼輸入框 + 顯示/隱藏按鈕。"""
+
+    def __init__(self, placeholder: str = "", parent=None):
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        self.edit = QLineEdit()
+        self.edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.edit.setPlaceholderText(placeholder)
+        self.toggle = _btn("顯示", "ghost")
+        self.toggle.setCheckable(True)
+        self.toggle.setFixedWidth(64)
+        self.toggle.toggled.connect(self._on_toggle)
+        lay.addWidget(self.edit, 1)
+        lay.addWidget(self.toggle)
+        self.returnPressed = self.edit.returnPressed
+
+    def _on_toggle(self, on: bool):
+        self.edit.setEchoMode(QLineEdit.EchoMode.Normal if on else QLineEdit.EchoMode.Password)
+        self.toggle.setText("隱藏" if on else "顯示")
+
+    def text(self) -> str:
+        return self.edit.text()
+
+    def setText(self, t: str):
+        self.edit.setText(t)
+
+    def setFocus(self, *a):
+        self.edit.setFocus(*a)
+
+
+class _Base(QDialog):
+    def __init__(self, parent=None, width=460):
+        super().__init__(parent)
+        self.setMinimumWidth(width)
+        self.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint, False)
+        self.lay = QVBoxLayout(self)
+        self.lay.setContentsMargins(26, 22, 26, 20)
+        self.lay.setSpacing(12)
+        self.err = QLabel("")
+        self.err.setWordWrap(True)
+        self.err.setStyleSheet(f"color:{Colors.DANGER}; font-size:13px; background:transparent;")
+        self.err.hide()
+
+    def show_error(self, msg: str):
+        self.err.setText(msg)
+        self.err.setVisible(bool(msg))
+
+
+# ───────────────────────── 救援碼 ─────────────────────────
+class RecoveryKeyDialog(_Base):
+    """顯示救援碼（只在建立 / 重新產生時顯示一次）。一定要勾「我已保存」才能關。"""
+
+    def __init__(self, key: str, parent=None, first_time: bool = True):
+        super().__init__(parent, 520)
+        self.key = key
+        self.setWindowTitle("救援碼")
+        self.lay.addWidget(_title("請保存你的救援碼"))
+        self.lay.addWidget(_hint(
+            "萬一忘記主密碼，只有這組救援碼能救回資料。它只會顯示這一次，程式裡不會再存明碼。\n"
+            "建議：抄在紙上收好，或貼到只有你看得到的地方（例如密碼管理器、自己信箱的草稿）。\n"
+            "不要跟筆記本放在同一台電腦的同一個資料夾。", Colors.TEXT_SECONDARY))
+        box = QLabel(key)
+        box.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        box.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        box.setStyleSheet(f"font-family:{Fonts.MONO}; font-size:22px; font-weight:bold; color:{Colors.ACCENT};"
+                          f"background:{Colors.BG_DARKER}; border:1px solid {Colors.ACCENT_DARK};"
+                          "border-radius:8px; padding:16px 8px;")
+        self.lay.addWidget(box)
+        row = QHBoxLayout()
+        copy = _btn("複製")
+        copy.clicked.connect(self._copy)
+        save = _btn("另存成文字檔…")
+        save.clicked.connect(self._save)
+        row.addWidget(copy)
+        row.addWidget(save)
+        row.addStretch()
+        self.lay.addLayout(row)
+        self.ok_chk = QCheckBox("我已經把救援碼保存好了")
+        self.lay.addWidget(self.ok_chk)
+        self.done = _btn("完成", "primary")
+        self.done.setEnabled(False)
+        self.ok_chk.toggled.connect(self.done.setEnabled)
+        self.done.clicked.connect(self.accept)
+        self.lay.addWidget(self.done)
+
+    def _copy(self):
+        QGuiApplication.clipboard().setText(self.key)
+
+    def _save(self):
+        path, _ = QFileDialog.getSaveFileName(self, "另存救援碼", "NoteVault-救援碼.txt", "文字檔 (*.txt)")
+        if path:
+            Path(path).write_text(
+                f"NoteVault 救援碼（{time.strftime('%Y-%m-%d')}）\n{self.key}\n\n"
+                "忘記主密碼時，在解鎖視窗按「忘記密碼？」輸入這組救援碼即可重設。請妥善保管。\n", encoding="utf-8")
+
+    def reject(self):  # 沒勾「已保存」不准用 Esc 關掉
+        if self.done.isEnabled():
+            super().reject()
+
+
+# ───────────────────────── 第一次設定 ─────────────────────────
+class SetupDialog(_Base):
+    def __init__(self, vault: Vault, parent=None):
+        super().__init__(parent, 480)
+        self.vault = vault
+        self.setWindowTitle("第一次使用：設定主密碼")
+        self.lay.addWidget(_title("設定主密碼"))
+        self.lay.addWidget(_hint(
+            "雙擊筆記本時需要輸入這組密碼，筆記本內容（網址、帳號、密碼、筆記）會用它加密。\n"
+            "接下來會給你一組「救援碼」，忘記密碼時靠它救回。"))
+        form = QFormLayout()
+        form.setSpacing(10)
+        self.p1 = PasswordEdit(f"至少 {MIN_PASSWORD_LEN} 個字元")
+        self.p2 = PasswordEdit("再輸入一次")
+        form.addRow("主密碼", self.p1)
+        form.addRow("確認密碼", self.p2)
+        self.lay.addLayout(form)
+        self.lay.addWidget(self.err)
+        row = QHBoxLayout()
+        row.addStretch()
+        cancel = _btn("離開程式", "ghost")
+        cancel.clicked.connect(self.reject)
+        self.go = _btn("建立", "primary")
+        self.go.clicked.connect(self._submit)
+        row.addWidget(cancel)
+        row.addWidget(self.go)
+        self.lay.addLayout(row)
+        self.p1.returnPressed.connect(self.p2.setFocus)
+        self.p2.returnPressed.connect(self._submit)
+        self.p1.setFocus()
+
+    def _submit(self):
+        a, b = self.p1.text(), self.p2.text()
+        if len(a) < MIN_PASSWORD_LEN:
+            return self.show_error(f"密碼至少 {MIN_PASSWORD_LEN} 個字元")
+        if a != b:
+            return self.show_error("兩次輸入的密碼不一樣")
+        try:
+            key = self.vault.create(a)
+        except VaultError as e:
+            return self.show_error(str(e))
+        RecoveryKeyDialog(key, self).exec()
+        self.accept()
+
+
+# ───────────────────────── 驗證密碼 ─────────────────────────
+class AuthDialog(_Base):
+    """要求輸入主密碼。成功後 vault 處於解鎖狀態。"""
+
+    def __init__(self, vault: Vault, title: str = "輸入密碼", message: str = "", parent=None):
+        super().__init__(parent, 420)
+        self.vault = vault
+        self.setWindowTitle("驗證")
+        self.lay.addWidget(_title(title))
+        if message:
+            self.lay.addWidget(_hint(message))
+        self.pw = PasswordEdit("主密碼")
+        self.lay.addWidget(self.pw)
+        self.lay.addWidget(self.err)
+        row = QHBoxLayout()
+        forgot = _btn("忘記密碼？", "link")
+        forgot.clicked.connect(self._forgot)
+        row.addWidget(forgot)
+        row.addStretch()
+        cancel = _btn("取消", "ghost")
+        cancel.clicked.connect(self.reject)
+        self.go = _btn("解鎖", "primary")
+        self.go.clicked.connect(self._submit)
+        row.addWidget(cancel)
+        row.addWidget(self.go)
+        self.lay.addLayout(row)
+        self.pw.returnPressed.connect(self._submit)
+        self.pw.setFocus()
+
+    def _submit(self):
+        self.go.setEnabled(False)
+        self.go.setText("驗證中…")
+        QGuiApplication.processEvents()
+        try:
+            self.vault.unlock(self.pw.text())
+        except WrongPassword:
+            self.go.setEnabled(True)
+            self.go.setText("解鎖")
+            self.pw.setText("")
+            self.pw.setFocus()
+            return self.show_error("密碼錯誤")
+        self.accept()
+
+    def _forgot(self):
+        dlg = ForgotDialog(self.vault, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self.accept()          # 用救援碼重設後 vault 已解鎖
+        elif not self.vault.is_setup:
+            self.reject()          # 清空重來後沒有 vault 了
+
+
+class ForgotDialog(_Base):
+    def __init__(self, vault: Vault, parent=None):
+        super().__init__(parent, 500)
+        self.vault = vault
+        self.setWindowTitle("忘記密碼")
+        self.lay.addWidget(_title("用救援碼重設密碼"))
+        self.lay.addWidget(_hint("輸入第一次設定時拿到的救援碼（大小寫、橫線都不用管），再設定一組新的主密碼。資料不會遺失。"))
+        form = QFormLayout()
+        form.setSpacing(10)
+        self.rec = QLineEdit()
+        self.rec.setPlaceholderText("XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX")
+        self.rec.setStyleSheet(f"font-family:{Fonts.MONO};")
+        self.p1 = PasswordEdit(f"新密碼（至少 {MIN_PASSWORD_LEN} 個字元）")
+        self.p2 = PasswordEdit("再輸入一次")
+        form.addRow("救援碼", self.rec)
+        form.addRow("新主密碼", self.p1)
+        form.addRow("確認", self.p2)
+        self.lay.addLayout(form)
+        self.lay.addWidget(self.err)
+        row = QHBoxLayout()
+        wipe = _btn("救援碼也不見了…", "link")
+        wipe.clicked.connect(self._wipe)
+        row.addWidget(wipe)
+        row.addStretch()
+        cancel = _btn("取消", "ghost")
+        cancel.clicked.connect(self.reject)
+        self.go = _btn("重設密碼", "primary")
+        self.go.clicked.connect(self._submit)
+        row.addWidget(cancel)
+        row.addWidget(self.go)
+        self.lay.addLayout(row)
+        self.rec.setFocus()
+
+    def _submit(self):
+        if self.p1.text() != self.p2.text():
+            return self.show_error("兩次輸入的新密碼不一樣")
+        if len(self.p1.text()) < MIN_PASSWORD_LEN:
+            return self.show_error(f"密碼至少 {MIN_PASSWORD_LEN} 個字元")
+        self.go.setEnabled(False)
+        QGuiApplication.processEvents()
+        try:
+            self.vault.reset_password_with_recovery(self.rec.text(), self.p1.text())
+        except BadRecoveryKey as e:
+            self.go.setEnabled(True)
+            return self.show_error(str(e))
+        except VaultError as e:
+            self.go.setEnabled(True)
+            return self.show_error(str(e))
+        QMessageBox.information(self, "完成", "密碼已重設，已為你解鎖。")
+        self.accept()
+
+    def _wipe(self):
+        ok = QMessageBox.warning(
+            self, "清空重來",
+            "密碼和救援碼都沒了，資料是用它們加密的，任何人（包含我）都無法解開。\n\n"
+            "唯一的辦法是「清空重來」：刪除所有筆記本與內容，回到第一次使用的狀態。\n"
+            "這個動作無法復原。要繼續嗎？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel)
+        if ok != QMessageBox.StandardButton.Yes:
+            return
+        self.vault.wipe_everything()
+        self.reject()
+
+
+# ───────────────────────── 網址編輯 ─────────────────────────
+class EntryDialog(_Base):
+    def __init__(self, entry: dict | None = None, parent=None):
+        super().__init__(parent, 520)
+        self.setWindowTitle("編輯網址" if entry else "新增網址")
+        e = entry or {}
+        self.lay.addWidget(_title("編輯網址" if entry else "新增網址"))
+        self.url = QLineEdit(e.get("url", ""))
+        self.url.setPlaceholderText("https://example.com  （可省略 https://）")
+        self.memo = QPlainTextEdit(e.get("memo", ""))
+        self.memo.setPlaceholderText("這個網址是做什麼用的？（選填）")
+        self.memo.setFixedHeight(80)
+        self.user = QLineEdit(e.get("user", ""))
+        self.user.setPlaceholderText("帳號（選填）")
+        self.pw = PasswordEdit("密碼（選填）")
+        self.pw.setText(e.get("pw", ""))
+        form = QFormLayout()
+        form.setSpacing(10)
+        form.addRow("網址", self.url)
+        form.addRow("備註", self.memo)
+        form.addRow("帳號", self.user)
+        form.addRow("密碼", self.pw)
+        self.lay.addLayout(form)
+        self.lay.addWidget(self.err)
+        row = QHBoxLayout()
+        row.addStretch()
+        cancel = _btn("取消", "ghost")
+        cancel.clicked.connect(self.reject)
+        ok = _btn("儲存", "primary")
+        ok.clicked.connect(self._submit)
+        row.addWidget(cancel)
+        row.addWidget(ok)
+        self.lay.addLayout(row)
+        self.url.setFocus()
+        self.url.returnPressed.connect(self._submit)
+
+    def _submit(self):
+        if not self.url.text().strip():
+            return self.show_error("請輸入網址")
+        self.accept()
+
+    def result_data(self) -> dict:
+        return {"url": self.url.text().strip(), "memo": self.memo.toPlainText().strip(),
+                "user": self.user.text().strip(), "pw": self.pw.text()}
+
+
+class BulkDialog(_Base):
+    """一次貼上很多網址（一行一個，網址旁邊的文字當備註），方便把舊記事本的東西搬進來。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent, 560)
+        self.setWindowTitle("批次貼上網址")
+        self.lay.addWidget(_title("批次貼上網址"))
+        self.lay.addWidget(_hint("一行一個網址；網址旁邊的文字會變成備註。例如：\n"
+                                 "https://github.com  程式碼倉庫\n公司後台 https://admin.example.com"))
+        self.text = QPlainTextEdit()
+        self.text.setMinimumHeight(220)
+        self.lay.addWidget(self.text)
+        self.count = _hint("")
+        self.lay.addWidget(self.count)
+        self.text.textChanged.connect(self._update)
+        row = QHBoxLayout()
+        row.addStretch()
+        cancel = _btn("取消", "ghost")
+        cancel.clicked.connect(self.reject)
+        self.ok = _btn("加入", "primary")
+        self.ok.clicked.connect(self.accept)
+        self.ok.setEnabled(False)
+        row.addWidget(cancel)
+        row.addWidget(self.ok)
+        self.lay.addLayout(row)
+        self.text.setFocus()
+
+    def _update(self):
+        n = len(urltools.parse_bulk(self.text.toPlainText()))
+        self.count.setText(f"偵測到 {n} 個網址")
+        self.ok.setEnabled(n > 0)
+
+    def items(self) -> list[tuple[str, str]]:
+        return urltools.parse_bulk(self.text.toPlainText())
+
+
+# ───────────────────────── 設定 ─────────────────────────
+class ChangePasswordDialog(_Base):
+    def __init__(self, vault: Vault, parent=None):
+        super().__init__(parent, 460)
+        self.vault = vault
+        self.setWindowTitle("變更主密碼")
+        self.lay.addWidget(_title("變更主密碼"))
+        form = QFormLayout()
+        form.setSpacing(10)
+        self.old = PasswordEdit("目前的主密碼")
+        self.p1 = PasswordEdit(f"新密碼（至少 {MIN_PASSWORD_LEN} 個字元）")
+        self.p2 = PasswordEdit("再輸入一次")
+        form.addRow("目前密碼", self.old)
+        form.addRow("新密碼", self.p1)
+        form.addRow("確認", self.p2)
+        self.lay.addLayout(form)
+        self.lay.addWidget(self.err)
+        row = QHBoxLayout()
+        row.addStretch()
+        cancel = _btn("取消", "ghost")
+        cancel.clicked.connect(self.reject)
+        self.go = _btn("變更", "primary")
+        self.go.clicked.connect(self._submit)
+        row.addWidget(cancel)
+        row.addWidget(self.go)
+        self.lay.addLayout(row)
+        self.old.setFocus()
+
+    def _submit(self):
+        if self.p1.text() != self.p2.text():
+            return self.show_error("兩次輸入的新密碼不一樣")
+        try:
+            self.vault.change_password(self.old.text(), self.p1.text())
+        except WrongPassword:
+            return self.show_error("目前的密碼錯誤")
+        except VaultError as e:
+            return self.show_error(str(e))
+        QMessageBox.information(self, "完成", "主密碼已變更。救援碼不受影響，仍然有效。")
+        self.accept()
+
+
+class SettingsDialog(_Base):
+    def __init__(self, vault: Vault, data_dir: Path, parent=None):
+        super().__init__(parent, 500)
+        self.vault = vault
+        self.data_dir = data_dir
+        self.setWindowTitle("設定")
+        self.lay.addWidget(_title("設定"))
+
+        self.grace = QSpinBox()
+        self.grace.setRange(0, 120)
+        self.grace.setSuffix(" 分鐘")
+        self.grace.setValue(int(vault.get_setting("grace_minutes") or 0))
+        self.lay.addWidget(QLabel("解鎖後免再輸入密碼的時間"))
+        self.lay.addWidget(self.grace)
+        self.lay.addWidget(_hint("0 = 每次雙擊筆記本都要輸入密碼（最安全）。設成 5 就是 5 分鐘內再開別本不用重打。"))
+
+        self.lay.addSpacing(6)
+        for text, slot in (("變更主密碼…", self._change_pw),
+                           ("重新產生救援碼…", self._new_recovery),
+                           ("備份資料到…（把加密檔複製成一個資料夾）", self._backup),
+                           ("開啟資料資料夾", self._open_dir)):
+            b = _btn(text)
+            b.clicked.connect(slot)
+            self.lay.addWidget(b)
+        self.lay.addWidget(_hint(f"資料位置：{data_dir}", Colors.TEXT_MUTED))
+
+        row = QHBoxLayout()
+        row.addStretch()
+        close = _btn("完成", "primary")
+        close.clicked.connect(self._close)
+        row.addWidget(close)
+        self.lay.addLayout(row)
+
+    def _close(self):
+        self.vault.set_setting("grace_minutes", self.grace.value())
+        self.accept()
+
+    def _change_pw(self):
+        ChangePasswordDialog(self.vault, self).exec()
+
+    def _new_recovery(self):
+        d = AuthDialog(self.vault, "重新產生救援碼", "舊的救援碼會立刻作廢。請先輸入主密碼。", self)
+        if d.exec() != QDialog.DialogCode.Accepted:
+            return
+        key = self.vault.new_recovery_key(d.pw.text())
+        RecoveryKeyDialog(key, self).exec()
+
+    def _backup(self):
+        dest = QFileDialog.getExistingDirectory(self, "選擇備份要放的資料夾")
+        if not dest:
+            return
+        target = Path(dest) / f"NoteVault-backup-{time.strftime('%Y%m%d-%H%M%S')}"
+        try:
+            target.mkdir()
+            n = 0
+            for p in self.data_dir.glob("*"):
+                if p.is_file() and (p.name == "vault.json" or p.name.startswith("nb_")) and not p.name.endswith(".tmp"):
+                    shutil.copy2(p, target / p.name)
+                    n += 1
+        except OSError as e:
+            return QMessageBox.warning(self, "備份失敗", str(e))
+        QMessageBox.information(self, "備份完成", f"已複製 {n} 個加密檔到：\n{target}\n\n備份一樣需要主密碼或救援碼才能開啟。")
+
+    def _open_dir(self):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.data_dir)))

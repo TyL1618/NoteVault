@@ -1,0 +1,181 @@
+"""加密儲存層：建立、解鎖、改密碼、救援碼、毀損復原、清空。"""
+import json
+
+import pytest
+
+from vault import (BadRecoveryKey, Vault, VaultError, VaultLocked, WrongPassword, generate_recovery_key,
+                   normalize_recovery_key)
+
+
+@pytest.fixture
+def vault(tmp_path):
+    v = Vault(tmp_path)
+    v.create("correct horse")
+    v.lock()
+    return v
+
+
+def test_first_run_state(tmp_path):
+    v = Vault(tmp_path)
+    assert not v.is_setup and not v.unlocked and v.notebooks() == []
+
+
+def test_password_too_short(tmp_path):
+    with pytest.raises(VaultError):
+        Vault(tmp_path).create("123")
+
+
+def test_unlock_and_wrong_password(vault):
+    with pytest.raises(WrongPassword):
+        vault.unlock("nope nope")
+    assert not vault.unlocked
+    vault.unlock("correct horse")
+    assert vault.unlocked
+    assert vault.verify_password("correct horse") and not vault.verify_password("x" * 8)
+
+
+def test_content_roundtrip_and_is_encrypted(vault, tmp_path):
+    vault.unlock("correct horse")
+    nb = vault.add_notebook("旅遊")
+    data = vault.empty_content()
+    data["entries"].append({"id": "a1", "url": "https://secret-site.example", "memo": "超機密備註",
+                            "user": "bob", "pw": "hunter2-密碼"})
+    data["notes"] = "筆記內容 ABC"
+    vault.save_notebook(nb["id"], data)
+    raw = (tmp_path / f"nb_{nb['id']}.dat").read_bytes()
+    for needle in (b"secret-site", "超機密備註".encode(), b"hunter2", "筆記內容".encode()):
+        assert needle not in raw, "密文裡不該出現明文"
+    assert needle not in (tmp_path / "vault.json").read_bytes()
+    # 名稱是明文（左側清單不用密碼就能看）
+    assert "旅遊" in (tmp_path / "vault.json").read_text(encoding="utf-8")
+
+    reopened = Vault(tmp_path)          # 重新開程式
+    reopened.unlock("correct horse")
+    assert reopened.load_notebook(nb["id"]) == {**vault.empty_content(), **data}
+
+
+def test_locked_cannot_read_or_write(vault):
+    nb = vault.add_notebook("x")
+    with pytest.raises(VaultLocked):
+        vault.load_notebook(nb["id"])
+    with pytest.raises(VaultLocked):
+        vault.save_notebook(nb["id"], vault.empty_content())
+
+
+def test_empty_notebook_needs_no_file(vault, tmp_path):
+    nb = vault.add_notebook("空的")
+    assert not vault.has_content(nb["id"])
+    vault.unlock("correct horse")
+    assert vault.load_notebook(nb["id"])["entries"] == []
+
+
+def test_change_password(vault):
+    vault.unlock("correct horse")
+    nb = vault.add_notebook("a")
+    vault.save_notebook(nb["id"], {**vault.empty_content(), "notes": "hi"})
+    vault.lock()
+    with pytest.raises(WrongPassword):
+        vault.change_password("wrong one", "brand new pw")
+    vault.change_password("correct horse", "brand new pw")
+    vault.lock()
+    with pytest.raises(WrongPassword):
+        vault.unlock("correct horse")
+    vault.unlock("brand new pw")
+    assert vault.load_notebook(nb["id"])["notes"] == "hi"
+
+
+def test_recovery_flow(tmp_path):
+    v = Vault(tmp_path)
+    rec = v.create("old password")
+    nb = v.add_notebook("a")
+    v.save_notebook(nb["id"], {**v.empty_content(), "notes": "別弄丟"})
+    v.lock()
+
+    v2 = Vault(tmp_path)
+    with pytest.raises(BadRecoveryKey):
+        v2.reset_password_with_recovery("AAAA-BBBB-CCCC", "whatever pw")
+    # 大小寫、橫線、空白都不影響
+    sloppy = rec.lower().replace("-", " ")
+    v2.reset_password_with_recovery(sloppy, "new password")
+    v2.lock()
+    with pytest.raises(WrongPassword):
+        v2.unlock("old password")
+    v2.unlock("new password")
+    assert v2.load_notebook(nb["id"])["notes"] == "別弄丟"
+
+
+def test_regenerate_recovery_invalidates_old(vault):
+    old = vault.new_recovery_key("correct horse")
+    new = vault.new_recovery_key("correct horse")
+    assert old != new
+    with pytest.raises(BadRecoveryKey):
+        vault.reset_password_with_recovery(old, "another pw")
+    vault.reset_password_with_recovery(new, "another pw")
+
+
+def test_recovery_key_format():
+    k = generate_recovery_key()
+    groups = k.split("-")
+    assert len(groups) == 8 and all(len(g) == 4 for g in groups)
+    assert normalize_recovery_key(k.lower()) == k.replace("-", "")
+
+
+def test_rename_reorder_delete(vault, tmp_path):
+    a, b, c = (vault.add_notebook(n) for n in "ABC")
+    vault.rename_notebook(b["id"], "  Bee  ")
+    vault.rename_notebook(a["id"], "   ")            # 空名稱忽略
+    vault.reorder_notebooks([c["id"], a["id"], b["id"]])
+    assert [n["name"] for n in vault.notebooks()] == ["C", "A", "Bee"]
+    vault.unlock("correct horse")
+    vault.save_notebook(b["id"], {**vault.empty_content(), "notes": "x"})
+    assert (tmp_path / f"nb_{b['id']}.dat").exists()
+    vault.delete_notebook(b["id"])
+    assert not list(tmp_path.glob(f"nb_{b['id']}.dat*"))
+    assert [n["name"] for n in Vault(tmp_path).notebooks()] == ["C", "A"]
+
+
+def test_corrupt_content_falls_back_to_backup(vault, tmp_path):
+    vault.unlock("correct horse")
+    nb = vault.add_notebook("a")
+    vault.save_notebook(nb["id"], {**vault.empty_content(), "notes": "第一版"})
+    vault.save_notebook(nb["id"], {**vault.empty_content(), "notes": "第二版"})   # 第一版變成 .bak
+    p = tmp_path / f"nb_{nb['id']}.dat"
+    p.write_bytes(b"garbage" * 10)
+    assert vault.load_notebook(nb["id"])["notes"] == "第一版"
+    p.with_name(p.name + ".bak").write_bytes(b"also garbage")
+    with pytest.raises(VaultError):
+        vault.load_notebook(nb["id"])
+
+
+def test_notebook_file_cannot_be_swapped(vault, tmp_path):
+    """把 A 的密文複製成 B 的檔案要解不開（AAD 綁定筆記本 id）。"""
+    vault.unlock("correct horse")
+    a, b = vault.add_notebook("A"), vault.add_notebook("B")
+    vault.save_notebook(a["id"], {**vault.empty_content(), "notes": "A 的祕密"})
+    (tmp_path / f"nb_{b['id']}.dat").write_bytes((tmp_path / f"nb_{a['id']}.dat").read_bytes())
+    with pytest.raises(VaultError):
+        vault.load_notebook(b["id"])
+
+
+def test_corrupt_index_recovers_from_bak(vault, tmp_path):
+    vault.add_notebook("留下來")
+    vault.add_notebook("再一本")              # 第二次寫入時，第一次的內容變成 vault.json.bak
+    (tmp_path / "vault.json").write_text("{壞掉", encoding="utf-8")
+    assert Vault(tmp_path).is_setup
+
+
+def test_wipe_everything(vault, tmp_path):
+    vault.unlock("correct horse")
+    nb = vault.add_notebook("a")
+    vault.save_notebook(nb["id"], vault.empty_content())
+    vault.wipe_everything()
+    assert not vault.is_setup and not vault.unlocked
+    assert not list(tmp_path.glob("nb_*")) and not (tmp_path / "vault.json").exists()
+    vault.create("fresh start")                # 可以重新開始
+    assert vault.notebooks() == []
+
+
+def test_vault_json_has_no_secrets(vault, tmp_path):
+    idx = json.loads((tmp_path / "vault.json").read_text(encoding="utf-8"))
+    assert "correct horse" not in json.dumps(idx)
+    assert idx["pw_kdf"]["name"] == "scrypt"

@@ -34,6 +34,21 @@ def user_data_dir() -> Path:
     return _ROOT
 
 
+def vault_dir() -> Path:
+    """加密資料（vault.json、nb_*.dat）的資料夾（會自動建立）。
+
+    與 user_data_dir() 不同：不管開發模式還是 exe 模式，一律放 %AppData%\\NoteVault\\，
+    絕不放進專案資料夾（避免密文被 git 追蹤）。環境變數 NOTEVAULT_DATA 可覆蓋（測試 / 另開一份資料用）。
+    """
+    override = os.environ.get("NOTEVAULT_DATA")
+    if override:
+        d = Path(override)
+    else:
+        d = Path(os.environ.get("APPDATA") or str(Path.home())) / APP_NAME
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 def exe_dir() -> Path:
     """exe 所在資料夾（開發模式 = 專案資料夾）。只用來找舊版留在 exe 旁的檔案，不要在這裡寫資料。"""
     return Path(sys.executable).resolve().parent if is_frozen() else _ROOT

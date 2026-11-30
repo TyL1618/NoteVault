@@ -33,6 +33,14 @@ def test_user_data_dir_frozen_is_appdata(monkeypatch, tmp_path):
     assert d == tmp_path / APP_NAME and d.is_dir()
 
 
+def test_vault_dir_never_in_project(monkeypatch, tmp_path):
+    monkeypatch.delenv("NOTEVAULT_DATA", raising=False)
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    assert app_paths.vault_dir() == tmp_path / APP_NAME          # 開發模式也放 AppData
+    monkeypatch.setenv("NOTEVAULT_DATA", str(tmp_path / "x"))
+    assert app_paths.vault_dir() == tmp_path / "x"
+
+
 def test_settings_roundtrip(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "user_data_dir", lambda: tmp_path)
     assert settings.load_settings({"a": 1}) == {"a": 1}      # 檔案不存在 -> 預設值

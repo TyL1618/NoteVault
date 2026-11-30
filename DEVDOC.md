@@ -1,52 +1,74 @@
 # NoteVault 資料夾筆記本 開發文件（DEVDOC）
 
-> 給自己 / 接手者看：架構、模組、資料結構、踩過的坑。由 ProjectScaffold 於 2026-11-30 產生（類型：`pyqt-gui`）。
+> 給自己 / 接手者看：架構、模組、資料結構、踩過的坑。由 ProjectScaffold 於 2026-11-30 產生（類型：`pyqt-gui`），同日完成 v0.1.0。
 > 加了功能就更新對應章節；章節編號別重排（CLAUDE.md 會引用）。
 
 ## 1. 專案概觀
-（待補：用途、使用者、主要流程）
+使用者家裡電腦有一個幾百 GB 的大資料夾，各層子資料夾裡各放了一份 Windows 記事本（網址、網站帳密、相關筆記），要找資訊得一層層翻。NoteVault 把這些集中：
+
+- 左側**筆記本清單**（名稱明文、可改名、可拖曳排序）→ 雙擊要輸入主密碼 → 右側顯示該筆記本。
+- 筆記本內容：**網址清單**（網址 + 備註，選填帳號 / 密碼）、**預覽面板**（縮圖 / 標題 / 描述）、**筆記**（純文字）。
+- 技術：PyQt6 + `cryptography`（AES-GCM）+ 標準庫 `hashlib.scrypt` / `urllib` / `html.parser`。介面風格同 TOEIC（霓虹深色玻璃卡片，`theme.py` / `fx.py`）。
+
+### 密碼與救援（設計決策）
+- 隨機 256-bit **DEK** 加密所有筆記本；DEK 被兩把鑰匙各包一份存在 `vault.json`：**主密碼**（scrypt n=2^15,r=8,p=1）與**救援碼**（160-bit 隨機，base32 分 8 組）。改密碼只重包 DEK，不用重新加密資料。
+- 忘記密碼 → 救援碼重設。兩者都丟 → 無解（`Vault.wipe_everything()` 清空重來）。
+- **刻意沒有「寄信到信箱重設」**：資料是本機加密，信箱能重設就代表金鑰存在別處（要架伺服器 + 金鑰託管），等於削弱加密；所以改成救援碼。若日後真要，需另做 Cloudflare Worker / Supabase 託管並接受風險，先跟使用者討論。
+- 筆記本**名稱是明文**（清單不用密碼就能看、能改名）。網址、備註、帳號、密碼、筆記全在密文裡。若要連名稱也藏，需改成解鎖後才顯示清單（會違反「雙擊才要密碼」的原始需求）。
+- 每次雙擊都驗證密碼（`grace_minutes=0`）；設定可改 N 分鐘免再輸入。刪除有內容的筆記本、進設定、重新產生救援碼也要驗證。
+- 複製密碼 30 秒後自動清剪貼簿（內容沒變才清）。
 
 ## 2. 檔案結構
 | 檔案 | 用途 |
 |---|---|
-| `main.py` | 進入點 + 主視窗；`main()` 先設 AppUserModelID 再建視窗 |
-| `version.py` | `APP_NAME` / `APP_TITLE` / `APP_ID` / `APP_VERSION` 單一來源 |
-| `app_paths.py` | `resource_path()`（打包後讀 `sys._MEIPASS`）、`user_data_dir()`（exe 模式 `%AppData%\NoteVault\`） |
-| `settings.py` | `config.json` 讀寫 + 舊版 exe 旁設定一次性搬家 |
-| `NoteVault.spec` | PyInstaller 設定（onefile） |
-| `build_exe.bat` / `setup_env.bat` / `run_tests.bat` | 打包 / 建 `.venv` / 測試 |
-| `tools/make_icon.py` | 依 `APP_NAME` 確定性產生 `icon.ico`（16/24/32/48/64/128/256）與 `icon.png` |
-| `tests/` | `test_packaging.py` 守規範、`test_app_paths.py`、`test_window.py` |
+| `main.py` | 進入點 + `MainWindow`（左側清單、開啟 / 鎖定 / 刪除流程、單一執行個體 `QLockFile`、excepthook 寫 `notevault_error.log`） |
+| `vault.py` | **加密儲存層（不依賴 Qt）**：金鑰包裝、密碼 / 救援碼流程、筆記本清單、密文讀寫、`.bak` 備援、原子寫檔 |
+| `notebook_view.py` | 右側筆記本頁：網址清單 / 搜尋 / 排序 / 增刪改 / 多選複製 / 預覽抓取排程 / 筆記 / 防抖自動儲存（700 ms） |
+| `widgets.py` | `EntryList` + `EntryDelegate`（自繪列：網址在上、備註在下、帳號列）、`PreviewPanel`、`ThumbLabel`、`PreviewTask`（QRunnable） |
+| `dialogs.py` | 設定主密碼、救援碼顯示、驗證、忘記密碼、網址編輯、批次貼上、變更密碼、設定 |
+| `urltools.py` | `full_url` / `sort_key`（主網域→尾碼→子網域→路徑）/ `split_domain`（含 `com.tw`、`co.uk` 二級尾碼）/ `parse_bulk` |
+| `preview.py` | 抓 title / og:* / favicon（只 http/https、512 KB 上限、8 秒逾時） |
+| `theme.py` `fx.py` | 色盤 + QSS、手繪玻璃 `Panel`（靜態快取，無持續動畫） |
+| `version.py` `app_paths.py` `settings.py` | 版號；路徑（`vault_dir()` 一律 `%AppData%\NoteVault\`，`NOTEVAULT_DATA` 可覆蓋）；視窗位置等 `config.json` |
+| `NoteVault.spec` / `build_exe.bat` / `setup_env.bat` / `run_tests.bat` | 打包 / 環境 / 測試 |
+| `tools/make_icon.py` | 產生 icon（深色底 + 霓虹筆記本 + 鎖孔） |
+| `tests/` | `test_vault`（加密）、`test_urltools`、`test_preview`（本機假網站）、`test_window`（GUI 流程）、`test_packaging` / `test_app_paths` |
 
 ## 3. 環境與相依
 - 一律用專案自己的 `.venv`（`setup_env.bat` 用 `py -3.14` 建立）；**不依賴電腦全域 Python / 套件**。
-- `requirements.txt` 全部用 `==` 釘死。新 `import` 了第三方套件就要同步補進去。
+- `requirements.txt` 全部用 `==` 釘死（PyQt6、cryptography 50.0.2 + cffi + pycparser、pyinstaller、pillow、pytest）。新 `import` 第三方套件要同步補進去。
 - 換 Python 版本：改 `setup_env.bat` 的 `PYVER`、刪 `.venv` 後重跑。
 
 ## 4. 打包
-- `build_exe.bat` 流程：`setup_env` → 顯示版號問 Y/N（設 `BUILD_YES=1` 可跳過，給自動化用）→ 刪舊 exe → 確認 icon → `pyinstaller NoteVault.spec --noconfirm --clean`（低優先權）→ **先檢查 errorlevel 再檢查 exe 存在**。
-- 輸出固定 `dist\NoteVault.exe`；onefile、`console=False`、`upx=False`。
-- 啟動慢可用 PyInstaller `Splash(...)` 蓋住解壓縮等待，不要改回 onedir。
-- 不自動開 dist 資料夾（Explorer 會搶焦點）。
+- `build_exe.bat`：`setup_env` → 顯示版號問 Y/N（`BUILD_YES=1` 可跳過）→ 刪舊 exe → `pyinstaller NoteVault.spec --noconfirm --clean` → 先查 errorlevel 再查 exe 存在。
+- 輸出 `dist\NoteVault.exe`（約 40 MB）；onefile、`console=False`、`upx=False`。2026-11-30 實際打包並啟動驗證過（用暫存資料夾）。
+- 自動化打包：`BUILD_YES=1 NO_PAUSE=1`，並把 stdin 導到 NUL。
 
 ## 5. Icon（三處都要生效）
 1. exe 檔案：spec 的 `EXE(icon='icon.ico')`
-2. 視窗左上角 / Alt-Tab：`main.py` 讀 `resource_path('icon.ico')`；spec 的 `datas` 把 icon 附進包裡
+2. 視窗左上角 / Alt-Tab：`main.py` 讀 `resource_path('icon.ico')`；spec 的 `datas` 附進包裡
 3. 工作列：`main()` 在建立任何視窗前呼叫 `SetCurrentProcessExplicitAppUserModelID(APP_ID)`
-- 想換成自己設計的圖：改 `tools/make_icon.py`，再執行一次並提交 `icon.ico`。
+- 改圖：編輯 `tools/make_icon.py`，執行後提交 `icon.ico` / `icon.png`。
 
 ## 6. 使用者資料
-- 設定 / log / DB 不放 exe 旁：exe 模式放 `%AppData%\NoteVault\`、開發模式放專案資料夾。
-- 舊版 exe 旁若有 `config.json`，第一次啟動會搬過去（`settings.migrate_legacy_config()`）。
+- 加密資料：`%AppData%\NoteVault\vault.json`（金鑰包裝 + 筆記本清單 + 設定）、`nb_<id>.dat`（每本一個密文：`NV1` + 12 byte nonce + AES-GCM，AAD = 筆記本 id，所以密文不能互換）。每次寫入前舊檔複製成 `.bak`；讀取失敗會退回 `.bak`。
+- 視窗位置：`config.json`（`user_data_dir()`；開發模式在專案資料夾，已 gitignore）。
+- 筆記本內容 JSON：`{"entries":[{"id","url","memo","user","pw","added","meta":{title,description,site,status,error,fetched,image_url,icon(base64 PNG 32px)}}],"notes":"","sort":"asc|desc"}`。**縮圖只存在記憶體**（避免檔案膨脹），favicon 小圖存在 `meta.icon`。
+- 設計備份功能：設定 →「備份資料到…」複製加密檔；備份仍需密碼 / 救援碼。
 
 ## 7. 測試
-- `run_tests.bat`（或 `.venv\Scripts\python.exe -m pytest`）。`NO_PAUSE=1` 可跳過結尾 pause。
-- `tests/test_packaging.py` 是**規範守門員**：spec 是 onefile / 無 COLLECT / `console=False` / `upx=False`、bat 用 spec 打包且先查 errorlevel、REM 行純 ASCII、requirements 全 `==`、ico 內含全部尺寸、`.gitignore` 沒忽略 `*.spec`。改壞規範會在這裡先被擋。
+- `run_tests.bat` 或 `.venv\Scripts\python.exe -m pytest`（47 項，2026-11-30 全過）。GUI 測試用 offscreen + 暫存資料夾，**絕不要拿真實 `%AppData%\NoteVault` 測**。
+- 預覽測試用本機 `http.server`，不連外網。
+- 沒有自動驗證的：真實網站抓取（各站結構不同）、真人操作手感（Ctrl+點擊多選、拖曳排序）、系統匣 / 高 DPI。
 
 ## 8. 踩雷與刻意不做的事
-- bat 陷阱：①`REM` 註解行只寫 ASCII，中文只能放 `echo` 行；②巢狀 `if/else` 裡不要放中文 `echo`，改用 `goto :label`；③開頭 `chcp 65001 >nul`。
-- 在這個環境執行 bat 要寫 `.\xxx.bat`。
-- （之後踩到的坑記在這裡）
+- bat 陷阱：`REM` 只寫 ASCII；巢狀 `if/else` 不放中文 `echo`；開頭 `chcp 65001`。在這個環境跑 bat 要寫 `.\xxx.bat`。
+- **雙擊 vs 多選**：一般雙擊的第一下會把多選收成單選，所以「多選複製」靠按鈕 / Ctrl+C / 右鍵；Ctrl+雙擊（已多選時）會複製全部選取。
+- `QListWidget` 預設雙擊會進入編輯，筆記本清單已關掉（`NoEditTriggers`），改名走 F2 / 右鍵 / 按鈕（`editItem`）。
+- 網址儲存使用者輸入的原樣（可能沒有 `https://`）；開啟 / 抓預覽 / 排序時才 `full_url()` 補 scheme；只允許開 http/https。
+- 預覽「縮圖」只抓 `og:image` / favicon，沒有真正的網頁截圖（需要內嵌 QtWebEngine，exe 會多 150 MB+，暫不做）。
+- 預覽抓取會連到該網站（IP 會被對方看到）；只有使用者點選時才抓，同一次執行同一筆只抓一次。
+- 沒做：全域跨筆記本搜尋（要先解鎖全部）、自動閒置鎖定、雲端同步。
 
 ## 9. 變更紀錄
-- 2026-11-30：由 ProjectScaffold 產生初版骨架。
+- 2026-11-30：v0.1.0 初版——加密筆記本、救援碼、網址清單（主網域排序）、預覽、多選複製、筆記、批次貼上、備份。

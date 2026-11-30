@@ -6,6 +6,9 @@
 PyQt6==6.11.0
 PyQt6-Qt6==6.11.0  # PyQt6 的底層套件：不釘的話 pip 會自動抓最新版，各電腦就不一致
 PyQt6-sip==13.11.1
+cryptography==50.0.2  # AES-256-GCM 加密筆記本內容
+cffi==2.1.1  # cryptography 的相依（釘死避免各電腦解析出不同版本）
+pycparser==3.12  # cffi 的相依
 pyinstaller==6.20.0  # 打包
 pillow==12.2.0  # tools/make_icon.py 產生 icon（開發期）
 pytest==9.0.3  # 測試（開發期）
