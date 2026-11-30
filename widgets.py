@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import base64
 
-from PyQt6.QtCore import QObject, QRect, QRectF, QRunnable, QSize, Qt, pyqtSignal
+from PyQt6.QtCore import QObject, QPointF, QRect, QRectF, QRunnable, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import (QBrush, QColor, QFont, QFontMetrics, QImage, QLinearGradient, QPainter, QPainterPath,
                          QPen, QPixmap)
 from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton, QScrollArea,
@@ -238,6 +238,7 @@ class EntryDelegate(QStyledItemDelegate):
 
 
 OPEN_ROLE = Qt.ItemDataRole.UserRole + 1
+COLOR_ROLE = Qt.ItemDataRole.UserRole + 2
 
 
 class NotebookDelegate(QStyledItemDelegate):
@@ -250,7 +251,7 @@ class NotebookDelegate(QStyledItemDelegate):
         return QSize(option.rect.width(), 50)
 
     def updateEditorGeometry(self, editor, option, index):
-        editor.setGeometry(option.rect.adjusted(6, 6, -6, -6))
+        editor.setGeometry(option.rect.adjusted(32, 6, -6, -6))     # 左邊留給色點
 
     def paint(self, p: QPainter, option, index):
         p.save()
@@ -268,6 +269,17 @@ class NotebookDelegate(QStyledItemDelegate):
             p.fillPath(path, QBrush(g))
         else:
             p.fillPath(path, QColor(Colors.BG_ELEVATED if hover else Colors.BG_DARKER))
+        # 顏色標記：從左邊淡淡染進來（每本固定一個色）
+        color = QColor(index.data(COLOR_ROLE) or Colors.ACCENT)
+        tint = QLinearGradient(r.left(), 0, r.right(), 0)
+        c0 = QColor(color)
+        c0.setAlpha(52 if selected else 34)
+        c1 = QColor(color)
+        c1.setAlpha(0)
+        tint.setColorAt(0, c0)
+        tint.setColorAt(0.7, c1)
+        tint.setColorAt(1, c1)
+        p.fillPath(path, QBrush(tint))
         if opened:
             glow = QColor(Colors.NEON_PINK)
             glow.setAlpha(70)
@@ -286,6 +298,16 @@ class NotebookDelegate(QStyledItemDelegate):
             bar.addRoundedRect(QRectF(r.left() + 1, r.top() + 9, 3.5, r.height() - 18), 1.7, 1.7)
             p.fillPath(bar, QColor(Colors.NEON_PINK))
 
+        # 色點（外圈柔光 + 實心點）
+        cy = r.center().y()
+        halo = QColor(color)
+        halo.setAlpha(60)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(halo)
+        p.drawEllipse(QPointF(r.left() + 22, cy), 8, 8)
+        p.setBrush(color)
+        p.drawEllipse(QPointF(r.left() + 22, cy), 5, 5)
+
         tag_w = 0
         if opened:
             f = QFont(Fonts.UI, 8)
@@ -298,9 +320,13 @@ class NotebookDelegate(QStyledItemDelegate):
         f = QFont(Fonts.UI, 11)
         f.setBold(selected or opened)
         p.setFont(f)
-        p.setPen(QColor("#ffffff" if (selected or opened) else Colors.TEXT_PRIMARY))
-        tx = int(r.left()) + 16
-        tw = int(r.width()) - 16 - tag_w - 12
+        if selected or opened:
+            p.setPen(QColor("#ffffff"))
+        else:   # 文字微微染上標記色（80% 白 + 20% 色），既保持對比又好區分
+            p.setPen(QColor(int(color.red() * 0.2 + 255 * 0.8), int(color.green() * 0.2 + 255 * 0.8),
+                            int(color.blue() * 0.2 + 255 * 0.8)))
+        tx = int(r.left()) + 38
+        tw = int(r.width()) - 38 - tag_w - 12
         p.drawText(QRect(tx, int(r.top()), tw, int(r.height())),
                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                    QFontMetrics(f).elidedText(index.data(Qt.ItemDataRole.DisplayRole) or "",

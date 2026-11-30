@@ -13,9 +13,9 @@ import time
 import traceback
 
 from PyQt6.QtCore import QByteArray, QEvent, QLockFile, Qt, QTimer
-from PyQt6.QtGui import QIcon, QKeySequence, QShortcut
-from PyQt6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-                             QMainWindow, QMenu, QMessageBox, QStackedWidget, QWidget)
+from PyQt6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
+from PyQt6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+                             QListWidgetItem, QMainWindow, QMenu, QMessageBox, QStackedWidget, QWidget)
 
 from app_paths import resource_path, user_data_dir, vault_dir
 from dialogs import AuthDialog, SetupDialog, SettingsDialog
@@ -23,9 +23,9 @@ from fx import Panel
 from notebook_view import NotebookView
 from settings import load_settings, migrate_legacy_config, save_settings
 from theme import Colors, stylesheet
-from vault import Vault, VaultError
+from vault import NOTEBOOK_PALETTE, Vault, VaultError, notebook_color
 from version import APP_ID, APP_TITLE, APP_VERSION
-from widgets import OPEN_ROLE, NotebookDelegate, make_btn
+from widgets import COLOR_ROLE, OPEN_ROLE, NotebookDelegate, make_btn
 from winstyle import TitleBarStyler
 
 NB_ROLE = Qt.ItemDataRole.UserRole
@@ -65,6 +65,12 @@ class MainWindow(QMainWindow):
         gear.clicked.connect(self.open_settings)
         title_row.addWidget(gear)
         left.body.addLayout(title_row)
+
+        self.nb_search = QLineEdit()
+        self.nb_search.setPlaceholderText("搜尋筆記本…")
+        self.nb_search.setClearButtonEnabled(True)
+        self.nb_search.textChanged.connect(self._apply_nb_filter)
+        left.body.addWidget(self.nb_search)
 
         self.nb_list = QListWidget()
         self.nb_list.setObjectName("notebooks")
@@ -169,12 +175,23 @@ class MainWindow(QMainWindow):
         for nb in self.vault.notebooks():
             it = QListWidgetItem(nb["name"])
             it.setData(NB_ROLE, nb["id"])
+            it.setData(COLOR_ROLE, notebook_color(nb))
             it.setFlags(it.flags() | Qt.ItemFlag.ItemIsEditable)
             self.nb_list.addItem(it)
             if nb["id"] == (select_id or self._open_id):
                 self.nb_list.setCurrentItem(it)
         self.nb_list.blockSignals(False)
         self._refresh_open_marks()
+        self._apply_nb_filter()
+
+    def _apply_nb_filter(self, *_):
+        """依搜尋框隱藏不符合的筆記本。篩選時關閉拖曳排序（隱藏的列會讓排序結果難以預期）。"""
+        q = self.nb_search.text().strip().lower()
+        for i in range(self.nb_list.count()):
+            it = self.nb_list.item(i)
+            it.setHidden(bool(q) and q not in it.text().lower())
+        self.nb_list.setDragEnabled(not q)
+        self.nb_list.viewport().update()
 
     def _refresh_open_marks(self):
         """把「右邊正在顯示哪一本」標在清單上（粉紅框）。"""
@@ -190,6 +207,7 @@ class MainWindow(QMainWindow):
         return None
 
     def new_notebook(self):
+        self.nb_search.clear()             # 篩選中新增的話，先清掉篩選，新的一本才看得到
         nb = self.vault.add_notebook("新筆記本")
         self.reload_notebooks(nb["id"])
         it = self._item_for(nb["id"])
@@ -220,6 +238,11 @@ class MainWindow(QMainWindow):
         if nb_id == self._open_id:
             self.view.set_name(new)
 
+    def set_color(self, item: QListWidgetItem, color: str):
+        self.vault.set_notebook_color(item.data(NB_ROLE), color)
+        item.setData(COLOR_ROLE, color)
+        self.nb_list.viewport().update()
+
     def _on_reordered(self, *args):
         QTimer.singleShot(0, self._save_order)
 
@@ -236,6 +259,19 @@ class MainWindow(QMainWindow):
             self.nb_list.setCurrentItem(item)
             m.addAction("開啟（需要密碼）", lambda: self._open_item(item))
             m.addAction("改名  F2", self.rename_current)
+            cur = item.data(COLOR_ROLE)
+            sub = m.addMenu("變更顏色")
+            for cname, ccode in NOTEBOOK_PALETTE:
+                pm = QPixmap(16, 16)
+                pm.fill(Qt.GlobalColor.transparent)
+                qp = QPainter(pm)
+                qp.setRenderHint(QPainter.RenderHint.Antialiasing)
+                qp.setBrush(QColor(ccode))
+                qp.setPen(Qt.PenStyle.NoPen)
+                qp.drawEllipse(1, 1, 14, 14)
+                qp.end()
+                act = sub.addAction(QIcon(pm), cname + ("（目前）" if ccode == cur else ""))
+                act.triggered.connect(lambda _=False, c=ccode, it=item: self.set_color(it, c))
             m.addSeparator()
             m.addAction("刪除…", self.delete_current)
         m.exec(self.nb_list.viewport().mapToGlobal(pos))

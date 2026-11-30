@@ -194,3 +194,23 @@ def test_edit_entry_persists(win, monkeypatch):
     assert v.data["entries"][0]["url"] == "new.example.com" and v.data["entries"][0]["memo"] == "新備註"
     v.flush()
     assert win.vault.load_notebook(v.nb_id)["entries"][0]["user"] == "u"
+
+
+def test_notebook_color_and_search(win):
+    from widgets import COLOR_ROLE
+    for name in ("影視", "旅遊", "工作影片"):
+        win.new_notebook()
+        win.nb_list.item(win.nb_list.count() - 1).setText(name)       # 觸發改名
+    colors = [win.nb_list.item(i).data(COLOR_ROLE) for i in range(3)]
+    assert len(set(colors)) == 3 and all(c.startswith("#") for c in colors)
+    win.set_color(win.nb_list.item(0), "#4d9fff")
+    assert win.vault.notebooks()[0]["color"] == "#4d9fff"
+    win.reload_notebooks()
+    assert win.nb_list.item(0).data(COLOR_ROLE) == "#4d9fff"           # 重新載入後保留
+
+    win.nb_search.setText("影")
+    hidden = [win.nb_list.item(i).isHidden() for i in range(3)]
+    assert hidden == [False, True, False] and not win.nb_list.dragEnabled()
+    win.new_notebook()                                                 # 篩選中新增：先清掉篩選
+    assert win.nb_search.text() == "" and not any(win.nb_list.item(i).isHidden() for i in range(win.nb_list.count()))
+    assert win.nb_list.dragEnabled()

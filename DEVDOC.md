@@ -74,9 +74,12 @@
 - **PyQt 的 `QListWidgetItem.setData(role, dict)` 會把 dict 轉成 QVariantMap 並「複製」**，之後從 `item.data()` 拿到的是複本，改它不會改到真正的資料（v0.1.0 的「編輯網址」就因此存不進去，v0.1.1 修掉）。所以 `EntryList` 的項目只存 id，用 `entry()` / `entry_of()` 回查原始 dict；`tests/test_window.py::test_edit_entry_persists` 守著。
 - 筆記本清單由 `widgets.NotebookDelegate` 自繪：**點選（青色高亮）** 與 **開啟中（`OPEN_ROLE`，粉紅框 + 「開啟中」標籤）** 是兩個獨立狀態——右邊顯示 A、左邊單擊 C 時，A 有粉紅框、C 是青色高亮。
 - 點主視窗裡清單以外的地方會取消點選高亮（`MainWindow.eventFilter`），只清選取、不動 currentItem，所以「改名 / 刪除」仍知道目標；Qt 特例：目前項目被取消選取後再點它自己不會重新選取，eventFilter 內明確 `setCurrentItem` 補回。
+- 筆記本顏色：`vault.NOTEBOOK_PALETTE`（8 色，刻意不含 #ff2d78 粉紅，那是「開啟中」框的顏色）；`add_notebook` 挑用得最少的色，存在 `vault.json` 的 `color` 欄位；舊資料沒有該欄位時 `notebook_color()` 依 id 算出固定色，不用搬移。右鍵「變更顏色」→ `set_notebook_color`。
+- 筆記本搜尋框只依名稱篩選（名稱是明文，不需要解鎖）；篩選中關閉拖曳排序、新增筆記本會先清掉篩選。
 - 標題列目前是「做法 A」（只改色）。若要完全自繪（把按鈕放進標題列），需 frameless + 處理 `WM_NCHITTEST` 才能保留拖曳 / 貼邊分割 / 縮放，工作量大，尚未做。
 
 ## 9. 變更紀錄
+- 2026-11-30 v0.1.2：筆記本固定顏色標記（色點 + 左側淡染，右鍵可改色）、筆記本搜尋框。
 - 2026-11-30 v0.1.1：筆記本清單「開啟中」粉紅框與點選高亮分開；點其他地方取消高亮；自訂縮圖（貼上截圖 / 選圖片檔）；修掉「編輯網址存不進去」的 bug。
 - 2026-11-30：標題列配色（`winstyle.py`），Win11 上與介面融為一體。
 - 2026-11-30：v0.1.0 初版——加密筆記本、救援碼、網址清單（主網域排序）、預覽、多選複製、筆記、批次貼上、備份。

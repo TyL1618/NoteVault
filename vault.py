@@ -15,6 +15,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import time
@@ -33,6 +34,24 @@ KDF_P = 1
 KDF_MAXMEM = 128 * 1024 * 1024
 MIN_PASSWORD_LEN = 6
 DEFAULT_SETTINGS = {"grace_minutes": 0}   # 解鎖後幾分鐘內免再輸入密碼；0 = 每次雙擊都要輸入
+
+
+# 筆記本顏色標記色盤（名稱, 色碼）。刻意避開 #ff2d78 粉紅：那是「開啟中」框的顏色，不要混淆。
+NOTEBOOK_PALETTE = [("青", "#00e5ff"), ("紫", "#b57bff"), ("綠", "#00ff99"), ("琥珀", "#ffbb00"),
+                    ("藍", "#4d9fff"), ("橘", "#ff8a3d"), ("萊姆", "#c6ff3d"), ("紫紅", "#e879f9")]
+NOTEBOOK_COLORS = [c for _, c in NOTEBOOK_PALETTE]
+_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+def notebook_color(nb: dict) -> str:
+    """筆記本的顏色；舊版資料（沒有 color 欄位）依 id 算出固定顏色，不需要搬移資料。"""
+    c = nb.get("color")
+    if isinstance(c, str) and _COLOR_RE.match(c):
+        return c.lower()
+    try:
+        return NOTEBOOK_COLORS[int(nb["id"], 16) % len(NOTEBOOK_COLORS)]
+    except (KeyError, ValueError):
+        return NOTEBOOK_COLORS[0]
 
 
 class VaultError(Exception):
@@ -261,11 +280,20 @@ class Vault:
         raise VaultError("找不到這本筆記本")
 
     def add_notebook(self, name: str) -> dict:
-        nb = {"id": uuid.uuid4().hex[:12], "name": name.strip() or "新筆記本",
+        # 顏色：挑目前用得最少的（平均分散，同樣少就依色盤順序）；之後固定不變
+        used = [nb.get("color") or notebook_color(nb) for nb in self._index["notebooks"]]
+        color = min(NOTEBOOK_COLORS, key=lambda c: (used.count(c), NOTEBOOK_COLORS.index(c)))
+        nb = {"id": uuid.uuid4().hex[:12], "name": name.strip() or "新筆記本", "color": color,
               "created": time.time(), "updated": time.time()}
         self._index["notebooks"].append(nb)
         self._save_index()
         return dict(nb)
+
+    def set_notebook_color(self, nb_id: str, color: str) -> None:
+        if not _COLOR_RE.match(color):
+            raise VaultError("顏色格式不正確")
+        self._find(nb_id)["color"] = color.lower()
+        self._save_index()
 
     def rename_notebook(self, nb_id: str, name: str) -> None:
         name = name.strip()

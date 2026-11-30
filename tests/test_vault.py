@@ -179,3 +179,20 @@ def test_vault_json_has_no_secrets(vault, tmp_path):
     idx = json.loads((tmp_path / "vault.json").read_text(encoding="utf-8"))
     assert "correct horse" not in json.dumps(idx)
     assert idx["pw_kdf"]["name"] == "scrypt"
+
+
+def test_notebook_colors_spread_and_persist(vault, tmp_path):
+    from vault import NOTEBOOK_COLORS, notebook_color
+    nbs = [vault.add_notebook(f"n{i}") for i in range(len(NOTEBOOK_COLORS) + 2)]
+    first_round = [n["color"] for n in nbs[:len(NOTEBOOK_COLORS)]]
+    assert sorted(first_round) == sorted(NOTEBOOK_COLORS)           # 前 8 本顏色都不重複
+    assert "#ff2d78" not in NOTEBOOK_COLORS                         # 不用「開啟中」的粉紅
+    assert Vault(tmp_path).notebooks()[0]["color"] == nbs[0]["color"]   # 重開後不變
+    vault.set_notebook_color(nbs[0]["id"], "#ABCDEF")
+    assert vault.notebooks()[0]["color"] == "#abcdef"
+    for bad in ("red", "#12345", "#gggggg", "ff0000"):
+        with pytest.raises(VaultError):
+            vault.set_notebook_color(nbs[0]["id"], bad)
+    # 舊資料（沒有 color 欄位）：依 id 算出固定顏色，不會每次不一樣
+    legacy = {"id": "0123456789ab", "name": "舊的"}
+    assert notebook_color(legacy) == notebook_color(legacy) in NOTEBOOK_COLORS
