@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMenu,
                              QSplitter, QStackedWidget, QVBoxLayout, QWidget)
 
 import urltools
-from dialogs import BulkDialog, EntryDialog
+from dialogs import BulkDialog, EntryDialog, confirm
 from fx import Panel
 from theme import Colors
 from vault import Vault, VaultError
@@ -379,9 +379,7 @@ class NotebookView(Panel):
         if not sel:
             return
         what = f"這 {len(sel)} 個網址" if len(sel) > 1 else f"「{sel[0]['url']}」"
-        ok = QMessageBox.question(self, "刪除", f"確定要刪除{what}嗎？", QMessageBox.StandardButton.Yes |
-                                  QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
-        if ok != QMessageBox.StandardButton.Yes:
+        if not confirm(self, "刪除", f"確定要刪除{what}嗎？", "刪除", danger=True):
             return
         ids = {e["id"] for e in sel}
         self.data["entries"] = [e for e in self.data["entries"] if e["id"] not in ids]

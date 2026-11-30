@@ -14,11 +14,11 @@ import traceback
 
 from PyQt6.QtCore import QByteArray, QEvent, QLockFile, Qt, QTimer
 from PyQt6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
-from PyQt6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+from PyQt6.QtWidgets import (QAbstractButton, QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                              QListWidgetItem, QMainWindow, QMenu, QMessageBox, QStackedWidget, QWidget)
 
 from app_paths import resource_path, user_data_dir, vault_dir
-from dialogs import AuthDialog, SetupDialog, SettingsDialog
+from dialogs import AuthDialog, SettingsDialog, SetupDialog, confirm
 from fx import Panel
 from notebook_view import NotebookView
 from settings import load_settings, migrate_legacy_config, save_settings
@@ -29,6 +29,7 @@ from widgets import COLOR_ROLE, OPEN_ROLE, NotebookDelegate, make_btn
 from winstyle import TitleBarStyler
 
 NB_ROLE = Qt.ItemDataRole.UserRole
+DELETE_GRACE_SECONDS = 180      # 刪除前驗證一次後，這段時間內連續刪除不用再輸入密碼
 
 
 class MainWindow(QMainWindow):
@@ -41,6 +42,7 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(980, 560)
         self.settings = load_settings({})
         self._last_auth = 0.0           # 上次密碼驗證成功的時間（給「免再輸入 N 分鐘」用）
+        self._delete_ok_until = 0.0     # 刪除驗證的有效期限（連續刪很多本時不用每次輸入密碼）
         self._open_id: str | None = None
 
         root = QWidget()
@@ -78,6 +80,7 @@ class MainWindow(QMainWindow):
         self.nb_list.setMouseTracking(True)
         self.nb_list.setFrameShape(QFrame.Shape.NoFrame)
         self.nb_list.setEditTriggers(QListWidget.EditTrigger.NoEditTriggers)
+        self.nb_list.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)   # Ctrl / Shift 多選（可一次刪多本）
         self.nb_list.setDragDropMode(QListWidget.DragDropMode.InternalMove)
         self.nb_list.setDefaultDropAction(Qt.DropAction.MoveAction)
         self.nb_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -86,7 +89,7 @@ class MainWindow(QMainWindow):
         self.nb_list.itemChanged.connect(self._on_renamed)
         self.nb_list.model().rowsMoved.connect(self._on_reordered)
         left.body.addWidget(self.nb_list, 1)
-        tip = QLabel("雙擊開啟（需要密碼）　F2 改名　拖曳排序")
+        tip = QLabel("雙擊開啟（需要密碼）　F2 改名　拖曳排序\nCtrl / Shift + 點擊可多選，一次刪除")
         tip.setWordWrap(True)
         tip.setStyleSheet(f"color:{Colors.TEXT_MUTED}; font-size:12px; background:transparent;")
         left.body.addWidget(tip)
@@ -96,8 +99,9 @@ class MainWindow(QMainWindow):
         b_new.clicked.connect(self.new_notebook)
         b_ren = make_btn("改名", "ghost")
         b_ren.clicked.connect(self.rename_current)
-        b_del = make_btn("刪除", "danger")
-        b_del.clicked.connect(self.delete_current)
+        b_del = make_btn("刪除", "danger", "刪除選取的筆記本（Ctrl+點擊多選、Shift+點擊連選）")
+        b_del.clicked.connect(self.delete_selected)
+        self.b_del = b_del
         row.addWidget(b_new, 1)
         row.addWidget(b_ren)
         row.addWidget(b_del)
@@ -141,12 +145,15 @@ class MainWindow(QMainWindow):
             lst = self.nb_list
             if obj is lst.viewport():
                 it = lst.itemAt(ev.position().toPoint())
+                plain = not (ev.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier))
                 if it is None:
-                    lst.clearSelection()
-                elif not it.isSelected():
+                    if plain:
+                        lst.clearSelection()
+                elif not it.isSelected() and plain:
                     # Qt 的特例：目前項目被取消選取後，再點它自己不會重新選取，這裡明確選回來
                     lst.setCurrentItem(it)
-            elif obj is not lst and not lst.isAncestorOf(obj):
+            elif obj is not lst and not lst.isAncestorOf(obj) and not isinstance(obj, QAbstractButton):
+                # 按鈕（改名 / 刪除 / 設定…）是在「操作清單」，不算點到別處，否則刪除時選取會跳掉
                 lst.clearSelection()
         return super().eventFilter(obj, ev)
 
@@ -256,11 +263,15 @@ class MainWindow(QMainWindow):
         if item is None:
             m.addAction("新增筆記本", self.new_notebook)
         else:
-            self.nb_list.setCurrentItem(item)
-            m.addAction("開啟（需要密碼）", lambda: self._open_item(item))
-            m.addAction("改名  F2", self.rename_current)
+            if not item.isSelected():            # 在已多選的項目上按右鍵，要保留多選
+                self.nb_list.setCurrentItem(item)
+            targets = self._selected_items() or [item]
+            multi = len(targets) > 1
+            if not multi:
+                m.addAction("開啟（需要密碼）", lambda: self._open_item(item))
+                m.addAction("改名  F2", self.rename_current)
             cur = item.data(COLOR_ROLE)
-            sub = m.addMenu("變更顏色")
+            sub = m.addMenu(f"變更 {len(targets)} 本的顏色" if multi else "變更顏色")
             for cname, ccode in NOTEBOOK_PALETTE:
                 pm = QPixmap(16, 16)
                 pm.fill(Qt.GlobalColor.transparent)
@@ -271,9 +282,9 @@ class MainWindow(QMainWindow):
                 qp.drawEllipse(1, 1, 14, 14)
                 qp.end()
                 act = sub.addAction(QIcon(pm), cname + ("（目前）" if ccode == cur else ""))
-                act.triggered.connect(lambda _=False, c=ccode, it=item: self.set_color(it, c))
+                act.triggered.connect(lambda _=False, c=ccode, its=targets: [self.set_color(i, c) for i in its])
             m.addSeparator()
-            m.addAction("刪除…", self.delete_current)
+            m.addAction(f"刪除選取的 {len(targets)} 本…" if multi else "刪除…", self.delete_selected)
         m.exec(self.nb_list.viewport().mapToGlobal(pos))
 
     # ───────── 開啟 / 鎖定 ─────────
@@ -317,31 +328,66 @@ class MainWindow(QMainWindow):
         self.vault.lock()
         self._open_id = None
         self._last_auth = 0.0
+        self._delete_ok_until = 0.0
         self._refresh_open_marks()
         self._show_locked()
         self.toast("已鎖定")
 
-    def delete_current(self):
-        it = self.nb_list.currentItem()
-        if it is None:
+    # ───────── 刪除（可多選；驗證一次後 3 分鐘內連續刪除免再輸入）─────────
+    def _selected_items(self) -> list[QListWidgetItem]:
+        items = sorted(self.nb_list.selectedItems(), key=lambda i: self.nb_list.row(i))
+        if not items and self.nb_list.currentItem() is not None:
+            items = [self.nb_list.currentItem()]       # 高亮被「點其他地方」清掉時，仍以目前那本為對象
+        return items
+
+    def _auth_for_delete(self, n_with_content: int) -> bool:
+        if time.time() < self._delete_ok_until and self.vault.is_setup:
+            return True
+        what = f"{n_with_content} 本有內容的筆記本" if n_with_content > 1 else "有內容的筆記本"
+        dlg = AuthDialog(self.vault, "刪除前驗證",
+                         f"要刪除{what}，請先輸入主密碼。\n驗證一次後，{DELETE_GRACE_SECONDS // 60} 分鐘內連續刪除不用再輸入。", self)
+        ok = dlg.exec() == QDialog.DialogCode.Accepted and self.vault.unlocked
+        if not self.vault.is_setup:          # 在「忘記密碼」裡選了清空重來
+            self.restart_setup()
+            return False
+        if ok:
+            self._delete_ok_until = time.time() + DELETE_GRACE_SECONDS
+            if self._open_id is None:
+                self.vault.lock()            # 刪除不需要金鑰；沒有開著的筆記本就立刻把金鑰從記憶體拿掉
+        return ok
+
+    def delete_selected(self):
+        items = self._selected_items()
+        if not items:
             return
-        nb_id, name = it.data(NB_ROLE), it.text()
-        has = self.vault.has_content(nb_id)
-        if has and not self.authenticate("刪除前驗證", f"要刪除「{name}」，請先輸入主密碼。"):
+        ids = [i.data(NB_ROLE) for i in items]
+        with_content = [i for i in ids if self.vault.has_content(i)]
+        # 只有「存過內容」的筆記本需要密碼；全新還沒寫過任何東西的空筆記本不用（裡面沒有祕密）
+        if with_content and not self._auth_for_delete(len(with_content)):
             return
-        ok = QMessageBox.warning(
-            self, "刪除筆記本",
-            f"確定要刪除「{name}」嗎？\n" + ("裡面的網址與筆記會一起永久刪除，無法復原。" if has else ""),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel)
-        if ok != QMessageBox.StandardButton.Yes:
+        names = [i.text() for i in items]
+        if len(items) == 1:
+            msg = f"確定要刪除「{names[0]}」嗎？"
+        else:
+            shown = "\n".join(f"• {n}" for n in names[:8]) + (f"\n…還有 {len(names) - 8} 本" if len(names) > 8 else "")
+            msg = f"確定要刪除這 {len(items)} 本筆記本嗎？\n\n{shown}"
+        if with_content:
+            msg += (f"\n\n其中 {len(with_content)} 本有內容，" if len(items) > 1 else "\n\n") + "網址與筆記會一起永久刪除，無法復原。"
+        else:
+            msg += "\n\n（空的筆記本，沒有內容，所以不需要密碼。）"
+        if not confirm(self, "刪除筆記本", msg, "刪除", danger=True):
             return
-        if nb_id == self._open_id:
-            self.view.nb_id = None       # 避免 clear() 的 flush 又把剛刪掉的檔案寫回去
+        if self._open_id in ids:
+            self.view.nb_id = None           # 避免 clear() 的 flush 又把剛刪掉的檔案寫回去
             self.view.clear()
             self._open_id = None
-        self.vault.delete_notebook(nb_id)
-        self.reload_notebooks()          # 內含 _refresh_open_marks()
-        self._show_locked()
+        for nb_id in ids:
+            self.vault.delete_notebook(nb_id)
+        self.reload_notebooks()              # 內含 _refresh_open_marks()
+        if self._open_id is None:
+            self.vault.lock()
+            self._show_locked()
+        self.toast(f"已刪除 {len(ids)} 本筆記本")
 
     # ───────── 設定 / 重新設定 ─────────
     def open_settings(self):

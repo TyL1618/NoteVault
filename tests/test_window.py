@@ -85,9 +85,28 @@ def test_notebook_flow(win):
     assert len(data["entries"]) == 3 and data["notes"] == "我的筆記" and data["sort"] == "desc"
 
 
+def _fake_auth(win, monkeypatch):
+    """用假的 AuthDialog 取代真的密碼視窗，並記錄被叫出幾次。"""
+    import main
+    calls = []
+
+    class FakeAuth:
+        DialogCode = main.QDialog.DialogCode
+
+        def __init__(self, vault, *a, **k):
+            self.vault = vault
+
+        def exec(self):
+            calls.append(1)
+            self.vault.unlock("pass-1234")
+            return self.DialogCode.Accepted
+    monkeypatch.setattr(main, "AuthDialog", FakeAuth)
+    return calls
+
+
 def test_delete_notebook_does_not_resurrect(win, monkeypatch):
-    from PyQt6.QtWidgets import QMessageBox
-    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    import main
+    monkeypatch.setattr(main, "confirm", lambda *a, **k: True)
     win.new_notebook()
     item = win.nb_list.item(0)
     nb_id = item.data(Qt.ItemDataRole.UserRole)
@@ -96,7 +115,8 @@ def test_delete_notebook_does_not_resurrect(win, monkeypatch):
     win.view.flush()
     assert win.vault.has_content(nb_id)
     win.nb_list.setCurrentItem(item)
-    win.delete_current()
+    _fake_auth(win, monkeypatch)
+    win.delete_selected()
     assert win.nb_list.count() == 0 and not win.vault.has_content(nb_id)
 
 
@@ -214,3 +234,96 @@ def test_notebook_color_and_search(win):
     win.new_notebook()                                                 # 篩選中新增：先清掉篩選
     assert win.nb_search.text() == "" and not any(win.nb_list.item(i).isHidden() for i in range(win.nb_list.count()))
     assert win.nb_list.dragEnabled()
+
+
+def _make_notebooks(win, names, with_content=True):
+    ids = []
+    for n in names:
+        win.new_notebook()
+        it = win.nb_list.item(win.nb_list.count() - 1)
+        it.setText(n)
+        nb_id = it.data(Qt.ItemDataRole.UserRole)
+        if with_content:
+            win.vault.unlock("pass-1234")
+            win.vault.save_notebook(nb_id, {**win.vault.empty_content(), "notes": n})
+            win.vault.lock()
+        ids.append(nb_id)
+    return ids
+
+
+def test_multi_delete_asks_password_once_then_grace(win, monkeypatch):
+    import main
+    monkeypatch.setattr(main, "confirm", lambda *a, **k: True)
+    calls = _fake_auth(win, monkeypatch)
+    ids = _make_notebooks(win, ["A", "B", "C", "D", "E"])
+    # 一次選 A、B、C（Ctrl 多選）刪掉：只問一次密碼
+    win.nb_list.clearSelection()
+    for i in (0, 1, 2):
+        win.nb_list.item(i).setSelected(True)
+    win.delete_selected()
+    assert len(calls) == 1
+    assert [win.nb_list.item(i).text() for i in range(win.nb_list.count())] == ["D", "E"]
+    assert all(not win.vault.has_content(i) for i in ids[:3]) and all(win.vault.has_content(i) for i in ids[3:])
+    assert not win.vault.unlocked                      # 沒有開著的筆記本 -> 金鑰不留在記憶體
+    # 3 分鐘內再刪 D：不用再輸入密碼
+    win.nb_list.clearSelection()
+    win.nb_list.item(0).setSelected(True)
+    win.delete_selected()
+    assert len(calls) == 1 and win.nb_list.count() == 1
+    # 超過期限後再刪 E：要重新輸入
+    win._delete_ok_until = 0
+    win.nb_list.clearSelection()
+    win.nb_list.item(0).setSelected(True)
+    win.delete_selected()
+    assert len(calls) == 2 and win.nb_list.count() == 0
+
+
+def test_delete_empty_notebook_needs_no_password(win, monkeypatch):
+    import main
+    seen = {}
+    monkeypatch.setattr(main, "confirm", lambda parent, title, msg, *a, **k: (seen.setdefault("msg", msg), True)[1])
+    calls = _fake_auth(win, monkeypatch)
+    _make_notebooks(win, ["空1", "空2"], with_content=False)
+    win.nb_list.selectAll()
+    win.delete_selected()
+    assert calls == [] and win.nb_list.count() == 0
+    assert "不需要密碼" in seen["msg"]                  # 畫面上有說明為什麼沒問密碼
+
+
+def test_delete_cancelled_keeps_everything(win, monkeypatch):
+    import main
+    monkeypatch.setattr(main, "confirm", lambda *a, **k: False)
+    _fake_auth(win, monkeypatch)
+    ids = _make_notebooks(win, ["A", "B"])
+    win.nb_list.selectAll()
+    win.delete_selected()
+    assert win.nb_list.count() == 2 and all(win.vault.has_content(i) for i in ids)
+
+
+def test_delete_button_press_keeps_selection(win):
+    """回歸：按「刪除」按鈕不能把清單的選取高亮清掉（只有點到按鈕以外的地方才清）。"""
+    from PyQt6.QtTest import QTest
+    win.show()
+    _make_notebooks(win, ["A", "B", "C"], with_content=False)
+    win.nb_list.clearSelection()
+    win.nb_list.item(0).setSelected(True)
+    win.nb_list.item(1).setSelected(True)
+    QTest.mousePress(win.b_del, Qt.MouseButton.LeftButton)
+    assert len(win.nb_list.selectedItems()) == 2
+    QTest.mousePress(win.locked_lab, Qt.MouseButton.LeftButton)      # 點右邊空白處才會清掉
+    assert not win.nb_list.selectedItems()
+    win.hide()
+
+
+def test_ctrl_click_multiselect_in_notebook_list(win):
+    from PyQt6.QtTest import QTest
+    win.show()
+    _make_notebooks(win, ["A", "B", "C"], with_content=False)
+    vp = win.nb_list.viewport()
+    pos = lambda i: win.nb_list.visualItemRect(win.nb_list.item(i)).center()
+    QTest.mouseClick(vp, Qt.MouseButton.LeftButton, pos=pos(0))
+    QTest.mouseClick(vp, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ControlModifier, pos=pos(2))
+    assert [i.text() for i in win.nb_list.selectedItems()] == ["A", "C"]
+    QTest.mouseClick(vp, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ShiftModifier, pos=pos(1))
+    assert len(win.nb_list.selectedItems()) >= 2          # Shift 連選不會被「點選單一」邏輯吃掉
+    win.hide()

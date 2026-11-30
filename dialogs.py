@@ -39,6 +39,18 @@ def _hint(text: str, color: str = Colors.TEXT_SECONDARY) -> QLabel:
     return lab
 
 
+def confirm(parent, title: str, text: str, ok_text: str = "確定", cancel_text: str = "取消", danger: bool = False) -> bool:
+    """中文按鈕的確認框；預設停在「取消」，避免手滑按 Enter 就刪掉。"""
+    box = QMessageBox(QMessageBox.Icon.Warning if danger else QMessageBox.Icon.Question, title, text,
+                      QMessageBox.StandardButton.NoButton, parent)
+    ok = box.addButton(ok_text, QMessageBox.ButtonRole.AcceptRole)
+    cancel = box.addButton(cancel_text, QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(cancel)
+    box.setEscapeButton(cancel)
+    box.exec()
+    return box.clickedButton() is ok
+
+
 class PasswordEdit(QWidget):
     """密碼輸入框 + 顯示/隱藏按鈕。"""
 
