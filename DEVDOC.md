@@ -28,6 +28,7 @@
 | `dialogs.py` | 設定主密碼、救援碼顯示、驗證、忘記密碼、網址編輯、批次貼上、變更密碼、設定 |
 | `urltools.py` | `full_url` / `sort_key`（主網域→尾碼→子網域→路徑）/ `split_domain`（含 `com.tw`、`co.uk` 二級尾碼）/ `parse_bulk` |
 | `preview.py` | 抓 title / og:* / favicon（只 http/https、512 KB 上限、8 秒逾時） |
+| `winstyle.py` | 系統標題列配色（DWM：`DWMWA_CAPTION_COLOR` / `TEXT_COLOR` / `BORDER_COLOR` + 深色模式）；`TitleBarStyler` 裝在 QApplication，每個頂層視窗 Show 時套用。只改顏色，版面與系統行為不動；Win10 / 舊版 Win11 會被系統忽略 |
 | `theme.py` `fx.py` | 色盤 + QSS、手繪玻璃 `Panel`（靜態快取，無持續動畫） |
 | `version.py` `app_paths.py` `settings.py` | 版號；路徑（`vault_dir()` 一律 `%AppData%\NoteVault\`，`NOTEVAULT_DATA` 可覆蓋）；視窗位置等 `config.json` |
 | `NoteVault.spec` / `build_exe.bat` / `setup_env.bat` / `run_tests.bat` | 打包 / 環境 / 測試 |
@@ -70,5 +71,8 @@
 - 預覽抓取會連到該網站（IP 會被對方看到）；只有使用者點選時才抓，同一次執行同一筆只抓一次。
 - 沒做：全域跨筆記本搜尋（要先解鎖全部）、自動閒置鎖定、雲端同步。
 
+- 標題列目前是「做法 A」（只改色）。若要完全自繪（把按鈕放進標題列），需 frameless + 處理 `WM_NCHITTEST` 才能保留拖曳 / 貼邊分割 / 縮放，工作量大，尚未做。
+
 ## 9. 變更紀錄
+- 2026-11-30：標題列配色（`winstyle.py`），Win11 上與介面融為一體。
 - 2026-11-30：v0.1.0 初版——加密筆記本、救援碼、網址清單（主網域排序）、預覽、多選複製、筆記、批次貼上、備份。

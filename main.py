@@ -26,6 +26,7 @@ from theme import Colors, stylesheet
 from vault import Vault, VaultError
 from version import APP_ID, APP_TITLE, APP_VERSION
 from widgets import make_btn
+from winstyle import TitleBarStyler
 
 NB_ROLE = Qt.ItemDataRole.UserRole
 
@@ -331,6 +332,8 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setWindowIcon(QIcon(str(resource_path("icon.ico"))))
     app.setStyleSheet(stylesheet() + f"\nQMainWindow {{ background-color: {Colors.BG_BASE}; }}")
+    styler = TitleBarStyler(app)       # 系統標題列配合深色主題（Windows 11）
+    app.installEventFilter(styler)
 
     lock = QLockFile(str(vault_dir() / "app.lock"))   # 同一份資料只允許一個程式在寫，避免互相覆蓋
     if not lock.tryLock(200):
