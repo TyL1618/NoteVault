@@ -54,7 +54,7 @@
 ## 6. 使用者資料
 - 加密資料：`%AppData%\NoteVault\vault.json`（金鑰包裝 + 筆記本清單 + 設定）、`nb_<id>.dat`（每本一個密文：`NV1` + 12 byte nonce + AES-GCM，AAD = 筆記本 id，所以密文不能互換）。每次寫入前舊檔複製成 `.bak`；讀取失敗會退回 `.bak`。
 - 視窗位置：`config.json`（`user_data_dir()`；開發模式在專案資料夾，已 gitignore）。
-- 筆記本內容 JSON：`{"entries":[{"id","url","memo","user","pw","added","meta":{title,description,site,status,error,fetched,image_url,icon(base64 PNG 32px)}}],"notes":"","sort":"asc|desc"}`。**縮圖只存在記憶體**（避免檔案膨脹），favicon 小圖存在 `meta.icon`。
+- 筆記本內容 JSON：`{"entries":[{"id","url","memo","user","pw","added","meta":{title,description,site,status,error,fetched,image_url,icon(base64 PNG 32px)}}],"notes":"","sort":"asc|desc"}`。網站抓到的**縮圖只存在記憶體**（避免檔案膨脹），favicon 小圖存在 `meta.icon`。使用者自訂縮圖存在 `entry["thumb"]`（base64 JPEG，縮到 720x450 以內，約 30~100 KB，會跟著加密檔一起存）；顯示優先順序：自訂 > 網站抓到的 > 字母圓章。自訂縮圖來源：剪貼簿（Win+Shift+S 截圖）、圖片檔；入口在編輯對話框與預覽面板的「自訂縮圖 ▾」。
 - 設計備份功能：設定 →「備份資料到…」複製加密檔；備份仍需密碼 / 救援碼。
 
 ## 7. 測試
@@ -71,8 +71,12 @@
 - 預覽抓取會連到該網站（IP 會被對方看到）；只有使用者點選時才抓，同一次執行同一筆只抓一次。
 - 沒做：全域跨筆記本搜尋（要先解鎖全部）、自動閒置鎖定、雲端同步。
 
+- **PyQt 的 `QListWidgetItem.setData(role, dict)` 會把 dict 轉成 QVariantMap 並「複製」**，之後從 `item.data()` 拿到的是複本，改它不會改到真正的資料（v0.1.0 的「編輯網址」就因此存不進去，v0.1.1 修掉）。所以 `EntryList` 的項目只存 id，用 `entry()` / `entry_of()` 回查原始 dict；`tests/test_window.py::test_edit_entry_persists` 守著。
+- 筆記本清單由 `widgets.NotebookDelegate` 自繪：**點選（青色高亮）** 與 **開啟中（`OPEN_ROLE`，粉紅框 + 「開啟中」標籤）** 是兩個獨立狀態——右邊顯示 A、左邊單擊 C 時，A 有粉紅框、C 是青色高亮。
+- 點主視窗裡清單以外的地方會取消點選高亮（`MainWindow.eventFilter`），只清選取、不動 currentItem，所以「改名 / 刪除」仍知道目標；Qt 特例：目前項目被取消選取後再點它自己不會重新選取，eventFilter 內明確 `setCurrentItem` 補回。
 - 標題列目前是「做法 A」（只改色）。若要完全自繪（把按鈕放進標題列），需 frameless + 處理 `WM_NCHITTEST` 才能保留拖曳 / 貼邊分割 / 縮放，工作量大，尚未做。
 
 ## 9. 變更紀錄
+- 2026-11-30 v0.1.1：筆記本清單「開啟中」粉紅框與點選高亮分開；點其他地方取消高亮；自訂縮圖（貼上截圖 / 選圖片檔）；修掉「編輯網址存不進去」的 bug。
 - 2026-11-30：標題列配色（`winstyle.py`），Win11 上與介面融為一體。
 - 2026-11-30：v0.1.0 初版——加密筆記本、救援碼、網址清單（主網域排序）、預覽、多選複製、筆記、批次貼上、備份。

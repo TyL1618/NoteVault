@@ -54,10 +54,10 @@ def test_notebook_flow(win):
     for url, memo in (("www.haaabbbb.com", "H"), ("https://www.aaaabbbb.com", "A"), ("caaabbbb.com", "C")):
         v.data["entries"].append(v._new_entry(url, memo, "me", "pw"))
     v.refresh_list()
-    urls = [v.list.item(i).data(Qt.ItemDataRole.UserRole)["url"] for i in range(v.list.count())]
+    urls = [v.list.entry_of(v.list.item(i))["url"] for i in range(v.list.count())]
     assert urls == ["https://www.aaaabbbb.com", "caaabbbb.com", "www.haaabbbb.com"]
     v._toggle_sort()
-    urls = [v.list.item(i).data(Qt.ItemDataRole.UserRole)["url"] for i in range(v.list.count())]
+    urls = [v.list.entry_of(v.list.item(i))["url"] for i in range(v.list.count())]
     assert urls == ["www.haaabbbb.com", "caaabbbb.com", "https://www.aaaabbbb.com"]
 
     # Ctrl 多選 -> 一次複製
@@ -98,3 +98,99 @@ def test_delete_notebook_does_not_resurrect(win, monkeypatch):
     win.nb_list.setCurrentItem(item)
     win.delete_current()
     assert win.nb_list.count() == 0 and not win.vault.has_content(nb_id)
+
+
+def test_opened_mark_vs_selection(win):
+    """右邊開著 A；左邊點選 C -> A 仍標「開啟中」，C 是一般點選高亮。"""
+    from widgets import OPEN_ROLE
+    for _ in range(3):
+        win.new_notebook()
+    a, b, c = (win.nb_list.item(i) for i in range(3))
+    win._open_item(a)
+    marks = [win.nb_list.item(i).data(OPEN_ROLE) for i in range(3)]
+    assert marks == [True, False, False]
+    win.nb_list.setCurrentItem(c)                 # 單擊 C（不是雙擊）
+    assert c.isSelected() and not a.isSelected()
+    assert [win.nb_list.item(i).data(OPEN_ROLE) for i in range(3)] == [True, False, False]
+    assert win._open_id == a.data(Qt.ItemDataRole.UserRole)       # 右邊仍是 A
+    win.lock_all()
+    assert not any(win.nb_list.item(i).data(OPEN_ROLE) for i in range(3))
+
+
+def test_click_elsewhere_clears_selection_but_keeps_current(win):
+    from PyQt6.QtTest import QTest
+    win.show()
+    win.new_notebook()
+    win.new_notebook()
+    item = win.nb_list.item(1)
+    win.nb_list.setCurrentItem(item)
+    assert item.isSelected()
+    QTest.mouseClick(win.locked_lab, Qt.MouseButton.LeftButton)   # 點右邊空白處
+    assert not win.nb_list.selectedItems()
+    assert win.nb_list.currentItem() is item                      # 改名 / 刪除按鈕仍有目標
+    # 點在清單內的空白處也取消
+    win.nb_list.setCurrentItem(item)
+    vp = win.nb_list.viewport()
+    QTest.mouseClick(vp, Qt.MouseButton.LeftButton, pos=vp.rect().bottomRight() - __import__("PyQt6.QtCore", fromlist=["QPoint"]).QPoint(5, 5))
+    assert not win.nb_list.selectedItems()
+    # 點在筆記本上不會被取消
+    r = win.nb_list.visualItemRect(item).center()
+    QTest.mouseClick(vp, Qt.MouseButton.LeftButton, pos=r)
+    assert item.isSelected()
+    win.hide()
+
+
+def test_custom_thumb_roundtrip_and_priority(win):
+    from PyQt6.QtGui import QColor, QImage
+    import widgets
+    img = QImage(1600, 900, QImage.Format.Format_ARGB32)
+    img.fill(QColor("#ff2d78"))
+    b64 = widgets.make_thumb_b64(img)
+    assert b64 and len(b64) < 200_000
+    pm = widgets.pixmap_from_b64(b64)
+    assert pm is not None and pm.width() <= widgets.THUMB_MAX_W and pm.height() <= widgets.THUMB_MAX_H
+    assert widgets.make_thumb_b64(QImage()) == ""
+
+    win.new_notebook()
+    win._open_item(win.nb_list.item(0))
+    v = win.view
+    e = v._new_entry("example.com", "x")
+    v.data["entries"].append(e)
+    v.refresh_list({e["id"]})
+    v._select_id(e["id"])
+    assert widgets.thumb_pixmap(e) is None
+    QGuiApplication.clipboard().setImage(img)
+    v._thumb_action("paste")
+    assert e.get("thumb") and widgets.thumb_pixmap(e) is not None
+    v.flush()
+    assert win.vault.load_notebook(v.nb_id)["entries"][0]["thumb"] == e["thumb"]     # 有存進加密檔
+    v._thumb_action("clear")
+    assert "thumb" not in e
+    QGuiApplication.clipboard().clear()
+    v._thumb_action("paste")                                                         # 剪貼簿沒圖：不當掉、不改資料
+    assert "thumb" not in e
+
+
+def test_edit_entry_persists(win, monkeypatch):
+    """回歸：編輯網址一定要改到真正的資料（曾經因為清單項目存的是 dict 複本而存不進去）。"""
+    import notebook_view
+    win.new_notebook()
+    win._open_item(win.nb_list.item(0))
+    v = win.view
+    e = v._new_entry("old.example.com", "舊備註")
+    v.data["entries"].append(e)
+    v.refresh_list({e["id"]})
+    v._select_id(e["id"])
+
+    class FakeDlg:
+        DialogCode = notebook_view.EntryDialog.DialogCode
+
+        def __init__(self, *a, **k): pass
+        def exec(self): return self.DialogCode.Accepted
+        def result_data(self):
+            return {"url": "new.example.com", "memo": "新備註", "user": "u", "pw": "p", "thumb": ""}
+    monkeypatch.setattr(notebook_view, "EntryDialog", FakeDlg)
+    v._edit_current()
+    assert v.data["entries"][0]["url"] == "new.example.com" and v.data["entries"][0]["memo"] == "新備註"
+    v.flush()
+    assert win.vault.load_notebook(v.nb_id)["entries"][0]["user"] == "u"

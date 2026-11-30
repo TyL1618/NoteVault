@@ -12,10 +12,10 @@ import sys
 import time
 import traceback
 
-from PyQt6.QtCore import QByteArray, QLockFile, Qt, QTimer
+from PyQt6.QtCore import QByteArray, QEvent, QLockFile, Qt, QTimer
 from PyQt6.QtGui import QIcon, QKeySequence, QShortcut
-from PyQt6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-                             QMainWindow, QMenu, QMessageBox, QPushButton, QStackedWidget, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
+                             QMainWindow, QMenu, QMessageBox, QStackedWidget, QWidget)
 
 from app_paths import resource_path, user_data_dir, vault_dir
 from dialogs import AuthDialog, SetupDialog, SettingsDialog
@@ -25,7 +25,7 @@ from settings import load_settings, migrate_legacy_config, save_settings
 from theme import Colors, stylesheet
 from vault import Vault, VaultError
 from version import APP_ID, APP_TITLE, APP_VERSION
-from widgets import make_btn
+from widgets import OPEN_ROLE, NotebookDelegate, make_btn
 from winstyle import TitleBarStyler
 
 NB_ROLE = Qt.ItemDataRole.UserRole
@@ -68,6 +68,9 @@ class MainWindow(QMainWindow):
 
         self.nb_list = QListWidget()
         self.nb_list.setObjectName("notebooks")
+        self.nb_list.setItemDelegate(NotebookDelegate(self.nb_list))
+        self.nb_list.setMouseTracking(True)
+        self.nb_list.setFrameShape(QFrame.Shape.NoFrame)
         self.nb_list.setEditTriggers(QListWidget.EditTrigger.NoEditTriggers)
         self.nb_list.setDragDropMode(QListWidget.DragDropMode.InternalMove)
         self.nb_list.setDefaultDropAction(Qt.DropAction.MoveAction)
@@ -122,6 +125,24 @@ class MainWindow(QMainWindow):
         self._restore_geometry()
         self.reload_notebooks()
         self._show_locked()
+        QApplication.instance().installEventFilter(self)    # 點到清單以外的地方 -> 取消清單的點選高亮
+
+    def eventFilter(self, obj, ev):
+        """在主視窗裡按下滑鼠：不是點在某個筆記本上，就取消清單的「點選」高亮。
+        只清選取、不動 currentItem，所以「改名 / 刪除」按鈕仍然知道要作用在哪一本；
+        「開啟中」的粉紅框是另外畫的，不受影響。"""
+        if ev.type() == QEvent.Type.MouseButtonPress and isinstance(obj, QWidget) and obj.window() is self:
+            lst = self.nb_list
+            if obj is lst.viewport():
+                it = lst.itemAt(ev.position().toPoint())
+                if it is None:
+                    lst.clearSelection()
+                elif not it.isSelected():
+                    # Qt 的特例：目前項目被取消選取後，再點它自己不會重新選取，這裡明確選回來
+                    lst.setCurrentItem(it)
+            elif obj is not lst and not lst.isAncestorOf(obj):
+                lst.clearSelection()
+        return super().eventFilter(obj, ev)
 
     # ───────── 小工具 ─────────
     def toast(self, text: str, ms: int = 3500):
@@ -153,6 +174,14 @@ class MainWindow(QMainWindow):
             if nb["id"] == (select_id or self._open_id):
                 self.nb_list.setCurrentItem(it)
         self.nb_list.blockSignals(False)
+        self._refresh_open_marks()
+
+    def _refresh_open_marks(self):
+        """把「右邊正在顯示哪一本」標在清單上（粉紅框）。"""
+        for i in range(self.nb_list.count()):
+            it = self.nb_list.item(i)
+            it.setData(OPEN_ROLE, it.data(NB_ROLE) == self._open_id)
+        self.nb_list.viewport().update()
 
     def _item_for(self, nb_id: str):
         for i in range(self.nb_list.count()):
@@ -245,12 +274,14 @@ class MainWindow(QMainWindow):
         self.view.load(nb_id, name, data)
         self.stack.setCurrentIndex(1)
         self.nb_list.setCurrentItem(item)
+        self._refresh_open_marks()
 
     def lock_all(self):
         self.view.clear()
         self.vault.lock()
         self._open_id = None
         self._last_auth = 0.0
+        self._refresh_open_marks()
         self._show_locked()
         self.toast("已鎖定")
 
@@ -273,7 +304,7 @@ class MainWindow(QMainWindow):
             self.view.clear()
             self._open_id = None
         self.vault.delete_notebook(nb_id)
-        self.reload_notebooks()
+        self.reload_notebooks()          # 內含 _refresh_open_marks()
         self._show_locked()
 
     # ───────── 設定 / 重新設定 ─────────
@@ -293,6 +324,7 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, self.close)
 
     def closeEvent(self, e):
+        QApplication.instance().removeEventFilter(self)
         self.view.flush()
         self.vault.lock()
         self.settings["geometry"] = base64.b64encode(bytes(self.saveGeometry())).decode("ascii")

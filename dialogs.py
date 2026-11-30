@@ -6,11 +6,12 @@ import time
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QUrl
-from PyQt6.QtGui import QDesktopServices, QGuiApplication
+from PyQt6.QtGui import QDesktopServices, QGuiApplication, QPixmap
 from PyQt6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
                              QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget)
 
 import urltools
+import widgets
 from theme import Colors, Fonts
 from vault import MIN_PASSWORD_LEN, BadRecoveryKey, Vault, VaultError, WrongPassword
 
@@ -323,7 +324,33 @@ class EntryDialog(_Base):
         form.addRow("備註", self.memo)
         form.addRow("帳號", self.user)
         form.addRow("密碼", self.pw)
+
+        # 自訂縮圖：網路抓不到預覽時，自己貼上截圖或選一張圖
+        self._thumb = e.get("thumb", "")
+        self.thumb_prev = QLabel()
+        self.thumb_prev.setFixedSize(176, 110)
+        self.thumb_prev.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.thumb_prev.setStyleSheet(f"background:{Colors.BG_DARKER}; border:1px solid {Colors.BORDER};"
+                                      f"border-radius:8px; color:{Colors.TEXT_MUTED}; font-size:12px;")
+        tcol = QVBoxLayout()
+        tcol.setSpacing(6)
+        b_paste = _btn("貼上截圖", "", "先按 Win+Shift+S 框選螢幕，再回來按這個")
+        b_paste.clicked.connect(lambda: self._set_thumb("paste"))
+        b_file = _btn("選擇圖片檔…")
+        b_file.clicked.connect(lambda: self._set_thumb("file"))
+        b_clear = _btn("移除", "ghost")
+        b_clear.clicked.connect(lambda: self._set_thumb("clear"))
+        for b in (b_paste, b_file, b_clear):
+            tcol.addWidget(b)
+        tcol.addStretch()
+        trow = QHBoxLayout()
+        trow.addWidget(self.thumb_prev)
+        trow.addLayout(tcol)
+        trow.addStretch()
+        form.addRow("縮圖", trow)
+        self._update_thumb_prev()
         self.lay.addLayout(form)
+        self.lay.addWidget(_hint("縮圖選填：沒設的話會自動用網站抓到的。截圖流程：Win+Shift+S 框選 → 回到這裡按「貼上截圖」。"))
         self.lay.addWidget(self.err)
         row = QHBoxLayout()
         row.addStretch()
@@ -337,6 +364,37 @@ class EntryDialog(_Base):
         self.url.setFocus()
         self.url.returnPressed.connect(self._submit)
 
+    def _update_thumb_prev(self):
+        pm = widgets.pixmap_from_b64(self._thumb)
+        if pm is None:
+            self.thumb_prev.setPixmap(QPixmap())
+            self.thumb_prev.setText("沒有自訂縮圖")
+        else:
+            self.thumb_prev.setPixmap(pm.scaled(172, 106, Qt.AspectRatioMode.KeepAspectRatio,
+                                                Qt.TransformationMode.SmoothTransformation))
+
+    def _set_thumb(self, kind: str):
+        if kind == "clear":
+            self._thumb = ""
+        else:
+            if kind == "paste":
+                img = widgets.clipboard_image()
+                if img is None:
+                    return self.show_error("剪貼簿裡沒有圖片：先按 Win+Shift+S 框選截圖，再按這個")
+            else:
+                path, _ = QFileDialog.getOpenFileName(self, "選擇縮圖", "", widgets.IMAGE_FILTER)
+                if not path:
+                    return
+                img = widgets.load_image_file(path)
+                if img is None:
+                    return self.show_error("讀不了這個圖片檔")
+            b64 = widgets.make_thumb_b64(img)
+            if not b64:
+                return self.show_error("圖片處理失敗")
+            self._thumb = b64
+        self.show_error("")
+        self._update_thumb_prev()
+
     def _submit(self):
         if not self.url.text().strip():
             return self.show_error("請輸入網址")
@@ -344,7 +402,7 @@ class EntryDialog(_Base):
 
     def result_data(self) -> dict:
         return {"url": self.url.text().strip(), "memo": self.memo.toPlainText().strip(),
-                "user": self.user.text().strip(), "pw": self.pw.text()}
+                "user": self.user.text().strip(), "pw": self.pw.text(), "thumb": self._thumb}
 
 
 class BulkDialog(_Base):

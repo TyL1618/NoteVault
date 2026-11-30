@@ -95,14 +95,7 @@ QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus {{ border: 1px solid {c.A
 QLineEdit:disabled {{ color: {c.TEXT_DISABLED}; }}
 
 QListWidget {{ background: transparent; border: none; outline: none; }}
-QListWidget#notebooks::item {{
-    background-color: {c.BG_DARKER}; border: 1px solid {c.BORDER_SUBTLE}; border-radius: 8px;
-    padding: 10px 12px; margin: 3px 2px; color: {c.TEXT_PRIMARY};
-}}
-QListWidget#notebooks::item:hover {{ border: 1px solid {c.BORDER_BRIGHT}; background-color: {c.BG_ELEVATED}; }}
-QListWidget#notebooks::item:selected {{
-    border: 1px solid {c.ACCENT}; background-color: {c.BG_HOVER}; color: #ffffff;
-}}
+/* 筆記本清單的列由 widgets.NotebookDelegate 自繪（點選 = 青色、開啟中 = 粉紅框） */
 QListWidget#notebooks QLineEdit {{ padding: 4px 6px; }}
 
 QCheckBox {{ spacing: 8px; }}

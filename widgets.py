@@ -26,15 +26,84 @@ def make_btn(text: str, cls: str = "", tip: str = "") -> QPushButton:
     return b
 
 
-def icon_pixmap(entry: dict) -> QPixmap | None:
-    """從 entry['meta']['icon']（base64 PNG）還原小圖示；沒有就回 None。"""
-    b64 = (entry.get("meta") or {}).get("icon")
+_PM_CACHE: dict[str, QPixmap] = {}
+
+
+def pixmap_from_b64(b64: str) -> QPixmap | None:
+    """base64 圖片 -> QPixmap（有快取：清單每次重繪都會用到，不能每次都重新解碼）。"""
     if not b64:
         return None
-    pm = QPixmap()
-    if pm.loadFromData(base64.b64decode(b64)):
-        return pm
+    pm = _PM_CACHE.get(b64)
+    if pm is None:
+        pm = QPixmap()
+        try:
+            ok = pm.loadFromData(base64.b64decode(b64))
+        except ValueError:
+            ok = False
+        if not ok:
+            return None
+        if len(_PM_CACHE) > 300:
+            _PM_CACHE.clear()
+        _PM_CACHE[b64] = pm
+    return pm
+
+
+def icon_pixmap(entry: dict) -> QPixmap | None:
+    """從 entry['meta']['icon']（base64 PNG）還原小圖示；沒有就回 None。"""
+    return pixmap_from_b64((entry.get("meta") or {}).get("icon", ""))
+
+
+def thumb_pixmap(entry: dict) -> QPixmap | None:
+    """使用者自己掛上去的縮圖（entry['thumb']）；沒有就回 None。"""
+    return pixmap_from_b64(entry.get("thumb", ""))
+
+
+THUMB_MAX_W, THUMB_MAX_H = 720, 450
+IMAGE_FILTER = "圖片 (*.png *.jpg *.jpeg *.bmp *.gif *.webp *.ico);;所有檔案 (*.*)"
+
+
+def make_thumb_b64(img: QImage) -> str:
+    """自訂縮圖：縮到 720x450 以內、壓成 JPEG（透明背景先墊深色底）再轉 base64；失敗回空字串。"""
+    if img.isNull():
+        return ""
+    if img.width() > THUMB_MAX_W or img.height() > THUMB_MAX_H:
+        img = img.scaled(THUMB_MAX_W, THUMB_MAX_H, Qt.AspectRatioMode.KeepAspectRatio,
+                         Qt.TransformationMode.SmoothTransformation)
+    flat = QImage(img.size(), QImage.Format.Format_RGB32)
+    flat.fill(QColor(Colors.BG_DARKER))
+    q = QPainter(flat)
+    q.drawImage(0, 0, img)
+    q.end()
+    from PyQt6.QtCore import QBuffer, QByteArray, QIODevice
+    for fmt in ("JPEG", "PNG"):
+        ba = QByteArray()
+        buf = QBuffer(ba)
+        buf.open(QIODevice.OpenModeFlag.WriteOnly)
+        if flat.save(buf, fmt, 82) if fmt == "JPEG" else flat.save(buf, fmt):
+            return base64.b64encode(bytes(ba.data())).decode("ascii")
+    return ""
+
+
+def clipboard_image() -> QImage | None:
+    """剪貼簿裡的圖片（Win+Shift+S 截圖、複製的圖片）或複製的圖片檔；沒有就回 None。"""
+    from PyQt6.QtGui import QGuiApplication
+    cb = QGuiApplication.clipboard()
+    img = cb.image()
+    if not img.isNull():
+        return img
+    md = cb.mimeData()
+    if md is not None and md.hasUrls():
+        for u in md.urls():
+            if u.isLocalFile():
+                im = QImage(u.toLocalFile())
+                if not im.isNull():
+                    return im
     return None
+
+
+def load_image_file(path: str) -> QImage | None:
+    im = QImage(path)
+    return None if im.isNull() else im
 
 
 def make_icon_b64(raw: bytes) -> str:
@@ -57,13 +126,17 @@ class EntryDelegate(QStyledItemDelegate):
     BASE_H = 62
     ACCT_H = 22
 
+    def _entry(self, index) -> dict:
+        lst = self.parent()
+        return (lst.entry(index.data(ENTRY_ROLE)) if lst is not None else None) or {}
+
     def sizeHint(self, option, index):
-        e = index.data(ENTRY_ROLE) or {}
+        e = self._entry(index)
         h = self.BASE_H + (self.ACCT_H if (e.get("user") or e.get("pw")) else 0)
         return QSize(option.rect.width(), h)
 
     def paint(self, p: QPainter, option, index):
-        e = index.data(ENTRY_ROLE) or {}
+        e = self._entry(index)
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(option.rect).adjusted(3, 3, -3, -3)
@@ -90,7 +163,20 @@ class EntryDelegate(QStyledItemDelegate):
         # 小圖示（抓過網站才有，否則畫字母圓章）
         icon_box = QRect(x0, int(r.top()) + 11, 28, 28)
         pm = icon_pixmap(e)
-        if pm is not None:
+        custom = thumb_pixmap(e)
+        if custom is not None:      # 自己掛的縮圖：置中裁成方形當小圖示
+            clip = QPainterPath()
+            clip.addRoundedRect(QRectF(icon_box), 6, 6)
+            p.save()
+            p.setClipPath(clip)
+            s = custom.scaled(28, 28, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                              Qt.TransformationMode.SmoothTransformation)
+            p.drawPixmap(icon_box.x() - (s.width() - 28) // 2, icon_box.y() - (s.height() - 28) // 2, s)
+            p.restore()
+            p.setPen(QPen(QColor(Colors.ACCENT_DARK), 1))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(QRectF(icon_box), 6, 6)
+        elif pm is not None:
             p.drawPixmap(icon_box, pm.scaled(28, 28, Qt.AspectRatioMode.KeepAspectRatio,
                                              Qt.TransformationMode.SmoothTransformation))
         else:
@@ -151,6 +237,77 @@ class EntryDelegate(QStyledItemDelegate):
         p.restore()
 
 
+OPEN_ROLE = Qt.ItemDataRole.UserRole + 1
+
+
+class NotebookDelegate(QStyledItemDelegate):
+    """左側筆記本清單的自繪列。
+    - 點選（selected）：青色高亮
+    - 開啟中（OPEN_ROLE=True，右邊正在顯示這本）：粉紅色外框 + 左側色條 + 「開啟中」標籤
+    兩者可以同時存在在不同列：右邊顯示 A，左邊點選 C -> A 有粉紅框、C 是青色高亮。"""
+
+    def sizeHint(self, option, index):
+        return QSize(option.rect.width(), 50)
+
+    def updateEditorGeometry(self, editor, option, index):
+        editor.setGeometry(option.rect.adjusted(6, 6, -6, -6))
+
+    def paint(self, p: QPainter, option, index):
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(option.rect).adjusted(3, 3, -3, -3)
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        opened = bool(index.data(OPEN_ROLE))
+        path = QPainterPath()
+        path.addRoundedRect(r, 9, 9)
+        if selected:
+            g = QLinearGradient(r.topLeft(), r.bottomRight())
+            g.setColorAt(0, QColor("#16304a"))
+            g.setColorAt(1, QColor("#122338"))
+            p.fillPath(path, QBrush(g))
+        else:
+            p.fillPath(path, QColor(Colors.BG_ELEVATED if hover else Colors.BG_DARKER))
+        if opened:
+            glow = QColor(Colors.NEON_PINK)
+            glow.setAlpha(70)
+            p.setPen(QPen(glow, 4))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(r.adjusted(-1, -1, 1, 1), 10, 10)
+            p.setPen(QPen(QColor(Colors.NEON_PINK), 1.6))
+        elif selected:
+            p.setPen(QPen(QColor(Colors.ACCENT), 1.4))
+        else:
+            p.setPen(QPen(QColor(Colors.BORDER_BRIGHT if hover else Colors.BORDER_SUBTLE), 1))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(path)
+        if opened:
+            bar = QPainterPath()
+            bar.addRoundedRect(QRectF(r.left() + 1, r.top() + 9, 3.5, r.height() - 18), 1.7, 1.7)
+            p.fillPath(bar, QColor(Colors.NEON_PINK))
+
+        tag_w = 0
+        if opened:
+            f = QFont(Fonts.UI, 8)
+            f.setBold(True)
+            p.setFont(f)
+            tag_w = QFontMetrics(f).horizontalAdvance("開啟中") + 14
+            p.setPen(QColor(Colors.NEON_PINK))
+            p.drawText(QRectF(r.right() - tag_w - 4, r.top(), tag_w, r.height()),
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, "開啟中")
+        f = QFont(Fonts.UI, 11)
+        f.setBold(selected or opened)
+        p.setFont(f)
+        p.setPen(QColor("#ffffff" if (selected or opened) else Colors.TEXT_PRIMARY))
+        tx = int(r.left()) + 16
+        tw = int(r.width()) - 16 - tag_w - 12
+        p.drawText(QRect(tx, int(r.top()), tw, int(r.height())),
+                   Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                   QFontMetrics(f).elidedText(index.data(Qt.ItemDataRole.DisplayRole) or "",
+                                              Qt.TextElideMode.ElideRight, tw))
+        p.restore()
+
+
 class EntryList(QListWidget):
     """Ctrl+點擊多選、Shift+點擊連選。沒有編輯觸發（雙擊 = 複製網址）。"""
 
@@ -164,14 +321,24 @@ class EntryList(QListWidget):
         self.setUniformItemSizes(False)
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setSpacing(0)
+        self._by_id: dict[str, dict] = {}
+
+    # 注意：項目只存 id。PyQt 會把 setData 的 dict 轉成 QVariantMap 並「複製」一份，
+    # 之後改到的就是複本、不會進到真正的資料（編輯網址會存不進去）。一律用 id 回頭查原始 dict。
+    def entry(self, entry_id) -> dict | None:
+        return self._by_id.get(entry_id)
+
+    def entry_of(self, item) -> dict | None:
+        return self._by_id.get(item.data(ENTRY_ROLE)) if item is not None else None
 
     def set_entries(self, entries: list[dict], keep_ids: set[str] | None = None, current_id: str | None = None):
         self.blockSignals(True)
         self.clear()
+        self._by_id = {e["id"]: e for e in entries}
         cur_item = None
         for e in entries:
             it = QListWidgetItem()
-            it.setData(ENTRY_ROLE, e)
+            it.setData(ENTRY_ROLE, e["id"])
             self.addItem(it)
             if keep_ids and e["id"] in keep_ids:
                 it.setSelected(True)
@@ -183,7 +350,7 @@ class EntryList(QListWidget):
 
     def selected_entries(self) -> list[dict]:
         items = sorted(self.selectedItems(), key=lambda i: self.row(i))
-        return [i.data(ENTRY_ROLE) for i in items]
+        return [e for e in (self.entry_of(i) for i in items) if e is not None]
 
     def refresh_rows(self):
         self.viewport().update()
@@ -296,6 +463,7 @@ class PreviewPanel(QWidget):
     copyPwClicked = pyqtSignal()
     copySelectedClicked = pyqtSignal()
     deleteSelectedClicked = pyqtSignal()
+    thumbAction = pyqtSignal(str)       # "paste" | "file" | "clear"
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -402,14 +570,28 @@ class PreviewPanel(QWidget):
         r2 = QHBoxLayout()
         b_edit = make_btn("編輯")
         b_edit.clicked.connect(self.editClicked)
+        self.b_thumb = make_btn("自訂縮圖 ▾", "ghost", "自己貼上截圖或選一張圖片當縮圖（優先於網站抓到的）")
+        self.b_thumb.clicked.connect(self._thumb_menu)
         b_del = make_btn("刪除", "danger")
         b_del.clicked.connect(self.deleteClicked)
         r2.addWidget(b_edit)
+        r2.addWidget(self.b_thumb)
         r2.addWidget(b_del)
         v.addLayout(r2)
         v.addStretch()
         self.stack.addWidget(scroll)
         self._pw_plain = ""
+        self._has_thumb = False
+
+    def _thumb_menu(self):
+        from PyQt6.QtWidgets import QMenu
+        m = QMenu(self)
+        m.addAction("從剪貼簿貼上截圖（先按 Win+Shift+S）", lambda: self.thumbAction.emit("paste"))
+        m.addAction("選擇圖片檔…", lambda: self.thumbAction.emit("file"))
+        if self._has_thumb:
+            m.addSeparator()
+            m.addAction("移除自訂縮圖", lambda: self.thumbAction.emit("clear"))
+        m.exec(self.b_thumb.mapToGlobal(self.b_thumb.rect().bottomLeft()))
 
     def _toggle_pw(self, on: bool):
         self.pw.setText(self._pw_plain if on else "••••••••")
@@ -429,7 +611,9 @@ class PreviewPanel(QWidget):
         meta = entry.get("meta") or {}
         host = urltools.host_of(entry.get("url", ""))
         letter = urltools.split_domain(host)[0][:1] if host else "?"
-        self.thumb.set_content(pm, letter, "抓取中…" if loading else "沒有縮圖")
+        self._has_thumb = bool(entry.get("thumb"))
+        self.b_thumb.setText("更換縮圖 ▾" if self._has_thumb else "自訂縮圖 ▾")
+        self.thumb.set_content(pm, letter, "抓取中…" if loading else "沒有縮圖（可自己貼上截圖）")
         title = meta.get("title") or ""
         self.title.setText(title or host or entry.get("url", ""))
         self.title.setVisible(True)

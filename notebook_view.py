@@ -7,16 +7,16 @@ import webbrowser
 
 from PyQt6.QtCore import QThreadPool, QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import QGuiApplication, QKeySequence, QPixmap, QShortcut
-from PyQt6.QtWidgets import (QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QSplitter,
-                             QStackedWidget, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit,
+                             QSplitter, QStackedWidget, QVBoxLayout, QWidget)
 
 import urltools
 from dialogs import BulkDialog, EntryDialog
 from fx import Panel
 from theme import Colors
 from vault import Vault, VaultError
-from widgets import (EntryList, PreviewPanel, PreviewTask, icon_pixmap, make_btn, make_icon_b64,
-                     new_preview_signals)
+from widgets import (IMAGE_FILTER, EntryList, PreviewPanel, PreviewTask, clipboard_image, load_image_file,
+                     make_btn, make_icon_b64, make_thumb_b64, new_preview_signals, thumb_pixmap)
 
 SAVE_DELAY_MS = 700
 CLIPBOARD_CLEAR_SECONDS = 30
@@ -135,6 +135,7 @@ class NotebookView(Panel):
         self.preview.refreshClicked.connect(self._refresh_current)
         self.preview.copyUserClicked.connect(lambda: self._copy_field("user"))
         self.preview.copyPwClicked.connect(lambda: self._copy_field("pw", secret=True))
+        self.preview.thumbAction.connect(self._thumb_action)
         self.preview.copySelectedClicked.connect(self._copy_selected_urls)
         self.preview.deleteSelectedClicked.connect(self._delete_selected)
 
@@ -230,7 +231,8 @@ class NotebookView(Panel):
     def refresh_list(self, select_ids: set[str] | None = None):
         keep = select_ids if select_ids is not None else {e["id"] for e in self.list.selected_entries()}
         cur = self.list.currentItem()
-        cur_id = cur.data(Qt.ItemDataRole.UserRole)["id"] if cur is not None else None
+        cur_entry = self.list.entry_of(cur)
+        cur_id = cur_entry["id"] if cur_entry else None
         shown = self._sorted_filtered()
         self.list.set_entries(shown, keep, cur_id)
         total = len(self.data["entries"])
@@ -261,10 +263,45 @@ class NotebookView(Panel):
         if len(sel) == 1:
             return sel[0]
         it = self.list.currentItem()
-        return it.data(Qt.ItemDataRole.UserRole) if it is not None else None
+        return self.list.entry_of(it)
+
+    def _best_pixmap(self, e: dict):
+        """縮圖優先順序：使用者自己掛的 > 網站抓到的（只在記憶體）> 沒有。"""
+        return thumb_pixmap(e) or self._images.get(e["id"])
 
     def _show_entry(self, e: dict):
-        self.preview.show_entry(e, self._images.get(e["id"]), e["id"] in self._loading)
+        self.preview.show_entry(e, self._best_pixmap(e), e["id"] in self._loading)
+
+    def _thumb_action(self, kind: str):
+        e = self._current_entry()
+        if e is None:
+            return
+        if kind == "clear":
+            e.pop("thumb", None)
+            self.toast.emit("已移除自訂縮圖")
+        else:
+            if kind == "paste":
+                img = clipboard_image()
+                if img is None:
+                    self.toast.emit("剪貼簿裡沒有圖片：先按 Win+Shift+S 框選截圖，再回來貼上")
+                    return
+            else:
+                path, _ = QFileDialog.getOpenFileName(self, "選擇縮圖", "", IMAGE_FILTER)
+                if not path:
+                    return
+                img = load_image_file(path)
+                if img is None:
+                    self.toast.emit("讀不了這個圖片檔")
+                    return
+            b64 = make_thumb_b64(img)
+            if not b64:
+                self.toast.emit("圖片處理失敗")
+                return
+            e["thumb"] = b64
+            self.toast.emit("已設定自訂縮圖")
+        self._mark_dirty()
+        self.list.refresh_rows()
+        self._show_entry(e)
 
     # ───────── 新增 / 編輯 / 刪除 ─────────
     def _new_entry(self, url: str, memo: str = "", user: str = "", pw: str = "") -> dict:
@@ -277,6 +314,8 @@ class NotebookView(Panel):
             return
         d = dlg.result_data()
         e = self._new_entry(d["url"], d["memo"], d["user"], d["pw"])
+        if d["thumb"]:
+            e["thumb"] = d["thumb"]
         self.data["entries"].append(e)
         self._mark_dirty()
         self.search.clear()
@@ -305,7 +344,7 @@ class NotebookView(Panel):
 
     def _select_id(self, entry_id: str):
         for i in range(self.list.count()):
-            if self.list.item(i).data(Qt.ItemDataRole.UserRole)["id"] == entry_id:
+            if self.list.entry_of(self.list.item(i))["id"] == entry_id:
                 self.list.clearSelection()
                 self.list.setCurrentRow(i)
                 self.list.item(i).setSelected(True)
@@ -320,7 +359,13 @@ class NotebookView(Panel):
         dlg = EntryDialog(e, self)
         if dlg.exec() != dlg.DialogCode.Accepted:
             return
-        e.update(dlg.result_data())
+        d = dlg.result_data()
+        thumb = d.pop("thumb")
+        e.update(d)
+        if thumb:
+            e["thumb"] = thumb
+        else:
+            e.pop("thumb", None)
         if e["url"].strip().lower() != old_url.strip().lower():
             e["meta"] = {}                      # 網址換了，舊的預覽資料作廢
             self._images.pop(e["id"], None)
@@ -366,7 +411,7 @@ class NotebookView(Panel):
     def _on_double_click(self, item):
         """雙擊複製網址；已經多選（例如 Ctrl+雙擊）就一次複製全部選取的。"""
         sel = self.list.selected_entries()
-        e = item.data(Qt.ItemDataRole.UserRole)
+        e = self.list.entry_of(item)
         if len(sel) > 1 and any(s["id"] == e["id"] for s in sel):
             self._copy_selected_urls()
         else:
@@ -481,4 +526,4 @@ class NotebookView(Panel):
         self.list.refresh_rows()
         cur = self._current_entry()
         if cur is not None and cur["id"] == entry_id and len(self.list.selected_entries()) <= 1:
-            self.preview.update_thumb(e, self._images.get(entry_id), False)
+            self.preview.update_thumb(e, self._best_pixmap(e), False)
