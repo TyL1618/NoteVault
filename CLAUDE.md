@@ -32,7 +32,7 @@
 - 雲端只能有密文；**絕不上傳 DEK / 主密碼 / 救援碼**，也不要把它們寫進 log。`settings` 不同步。
 - `Vault.save_notebook(..., stamp=False)` 只給「合併結果」用；一般修改用預設（會自動蓋時間戳）。介面直接改 `data` 後呼叫 `save_notebook` 即可，不用自己管 `u/p`。
 - 例外：`tests/fixtures/compat/` 內的 `vault.json` / `nb_*.dat` 是**測試用假資料**（密碼 `test-password-123`），可以進 git。
-- PWA 改了 `docs/` 任何檔案要把 `docs/sw.js` 的 `CACHE` 版號 +1。PWA 尚未部署（私有 repo 的 Pages 要付費方案，見 DEVDOC §10.5）。
+- PWA 改了 `docs/` 任何檔案要把 `docs/sw.js` 的 `CACHE` 版號 +1。PWA 已部署：https://tyl1618.github.io/NoteVault/ （repo 已改**公開**，GitHub Pages 來源 `main` 的 `/docs`；見 DEVDOC §10.5）。因為 repo 公開，任何真實資料 / 金鑰 / token 都不能進 git。
 - 在 Supabase 建表：`tools/notevault_cloud.sql`（使用者自己執行；RLS 要開著）。
 
 ## DEVDOC 索引

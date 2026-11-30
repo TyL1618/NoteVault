@@ -127,7 +127,7 @@
 - 為什麼 `Vault.save_notebook(stamp=False)`（合併結果）**不更新** `_last`：`_last` 要代表「介面看到的那一版」，否則介面尚未重新載入就存檔，會把雲端的修改誤判成自己的修改而蓋回去。介面在收到同步完成通知時：若使用者正在打字（`view._dirty`）就先存檔、不重新載入；否則重新載入被改到的那本。
 
 ### 10.5 PWA 使用 / 部署
-- 檔案在 `docs/`（純靜態，無建置）：GitHub Pages 來源 `main` 的 `/docs`，或丟到任何靜態主機。⚠ 本 repo 目前是**私有**，GitHub Pages 對私有 repo 需要付費方案；可把 repo 改公開（程式碼本身沒有祕密，資料都是密文）或另開只放 `docs/` 的公開 repo。**尚未部署。**
+- 檔案在 `docs/`（純靜態，無建置）。**2026-11-30 已把 repo 改公開並部署到 GitHub Pages（來源 `main` 的 `/docs`）：https://tyl1618.github.io/NoteVault/** ，push 後約 1 分鐘生效。改公開前掃過完整歷史（7 個 commit）沒有金鑰 / 真實資料；程式碼本身沒有祕密，資料都是密文，Supabase 金鑰是公開的 publishable key。⚠ repo 是公開的：**絕不能把真實的 `vault.json` / `nb_*.dat` / `cloud.json` / 金鑰 commit 進來**（`tests/fixtures/compat/` 是假資料）。
 - 第一次：到 Supabase SQL Editor 執行 `tools/notevault_cloud.sql` 建表；PWA 設定裡用雲端帳號登入。手機：用瀏覽器開網址 →「加到主畫面」。
 - PWA 功能：建立 / 匯入（桌面版檔案或備份檔）/ 從雲端還原、筆記本 CRUD + 顏色 + 排序、網址清單（主網域排序、搜尋、批次貼上、多選刪除、複製帳密 30 秒後清剪貼簿、隨機密碼產生）、筆記、閒置自動鎖定（預設 5 分鐘；背景超過 2 分鐘回來也鎖）、改主密碼 / 重產救援碼、下載加密備份。
 - PWA **沒有**：網站預覽抓取（瀏覽器 CORS 不允許；只顯示桌面版已存在 `meta.icon` 的小圖示）、自訂縮圖顯示 / 編輯、指紋解鎖、拖曳排序（用選單「往上 / 往下移」）。
