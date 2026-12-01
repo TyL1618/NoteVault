@@ -113,6 +113,18 @@ button { cursor: pointer; }
 .welcome img { border-radius: 22px; margin-bottom: 8px; }
 .welcome h1 { margin: 6px 0 4px; font-size: 24px; }
 .welcome .btn { margin-top: 12px; }
+/* 快速解鎖畫面（指紋 / PIN）：蓋住整個畫面，解鎖前看不到任何內容 */
+.lockscreen { position: fixed; inset: 0; z-index: 30; background: var(--bg); display: flex; align-items: center; justify-content: center;
+  padding: calc(24px + var(--safe-t)) calc(24px + var(--safe-r)) calc(24px + var(--safe-b)) calc(24px + var(--safe-l)); }
+.lk-box { width: min(340px, 100%); text-align: center; display: flex; flex-direction: column; gap: 10px; }
+.lk-box img { border-radius: 20px; align-self: center; }
+.lk-box h2 { margin: 6px 0 2px; font-size: 20px; }
+.lk-box p { margin: 0 0 4px; }
+#lk-pin-input, .pin-input { width: 100%; text-align: center; letter-spacing: 10px; font-size: 22px; padding: 10px; background: var(--bg);
+  border: 1px solid var(--border-bright); border-radius: 10px; }
+#lk-pin-input:focus, .pin-input:focus { border-color: var(--accent); outline: none; }
+.lk-err { min-height: 20px; color: #ff8a9e; font-size: 13.5px; }
+.link-btn { background: none; border: 0; color: var(--text2); text-decoration: underline; padding: 6px; font-size: 13.5px; }
 #toast { position: fixed; left: 50%; transform: translate(-50%, 20px); bottom: calc(86px + var(--safe-b)); background: var(--elevated); border: 1px solid var(--accent); border-radius: 10px;
   padding: 9px 16px; opacity: 0; pointer-events: none; transition: .25s; z-index: 40; max-width: 90vw; }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }

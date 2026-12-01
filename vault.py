@@ -38,7 +38,9 @@ KDF_R = 8
 KDF_P = 1
 KDF_MAXMEM = 128 * 1024 * 1024
 MIN_PASSWORD_LEN = 6
-DEFAULT_SETTINGS = {"grace_minutes": 0}   # 解鎖後幾分鐘內免再輸入密碼；0 = 每次雙擊都要輸入
+# stay_unlocked：輸入一次主密碼後，直到關閉程式或手動鎖定前都不再詢問（預設開，v0.3.0）。
+# grace_minutes：stay_unlocked 關閉時才有用——解鎖後幾分鐘內免再輸入；0 = 每次雙擊都要輸入。
+DEFAULT_SETTINGS = {"grace_minutes": 0, "stay_unlocked": True}
 
 
 # 筆記本顏色標記色盤（名稱, 色碼）。刻意避開 #ff2d78 粉紅：那是「開啟中」框的顏色，不要混淆。

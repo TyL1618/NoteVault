@@ -28,6 +28,24 @@
 </header>
 <main id="app"></main>
 <div id="sheet-root"></div>
+<div id="lockscreen" class="lockscreen hidden" role="dialog" aria-modal="true" aria-label="NoteVault 已鎖定">
+  <div class="lk-box">
+    <img src="icon-192.png" alt="" width="84" height="84">
+    <h2>NoteVault 已鎖定</h2>
+    <div id="lk-bio" class="hidden">
+      <p class="muted" id="lk-bio-text">輕觸下方按鈕，用指紋 / Face ID 解鎖</p>
+      <button class="btn primary block" id="lk-bio-btn" type="button">指紋解鎖</button>
+    </div>
+    <div id="lk-pin" class="hidden">
+      <p class="muted">輸入 6 位數 PIN</p>
+      <input id="lk-pin-input" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" placeholder="● ● ● ● ● ●" aria-label="6 位數 PIN">
+    </div>
+    <div id="lk-err" class="lk-err" role="alert"></div>
+    <button class="link-btn hidden" id="lk-to-pin" type="button">改用 PIN 解鎖</button>
+    <button class="link-btn hidden" id="lk-to-bio" type="button">改用指紋解鎖</button>
+    <button class="link-btn" id="lk-to-pw" type="button">改用主密碼</button>
+  </div>
+</div>
 <div id="toast" role="status"></div>
 <input type="file" id="filePick" hidden multiple>
 <script src="nvcrypto.js"></script>
@@ -36,6 +54,7 @@
 <script src="nvsync.js"></script>
 <script src="nvurl.js"></script>
 <script src="nvcloud.js"></script>
+<script src="nvlock.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="app.js"></script>
 </body>

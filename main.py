@@ -90,7 +90,7 @@ class MainWindow(QMainWindow):
         self.nb_list.itemChanged.connect(self._on_renamed)
         self.nb_list.model().rowsMoved.connect(self._on_reordered)
         left.body.addWidget(self.nb_list, 1)
-        tip = QLabel("雙擊開啟（需要密碼）　F2 改名　拖曳排序\nCtrl / Shift + 點擊可多選，一次刪除")
+        tip = QLabel("雙擊開啟（每次執行只需輸入一次密碼）　F2 改名　拖曳排序\nCtrl / Shift + 點擊可多選，一次刪除")
         tip.setWordWrap(True)
         tip.setStyleSheet(f"color:{Colors.TEXT_MUTED}; font-size:12px; background:transparent;")
         left.body.addWidget(tip)
@@ -185,8 +185,12 @@ class MainWindow(QMainWindow):
 
     def _show_locked(self):
         n = self.nb_list.count()
-        self.locked_lab.setText("🔒\n\n雙擊左邊的筆記本，輸入密碼後打開" if n else
-                                "還沒有任何筆記本\n\n按左下角「＋ 新增」建立第一本")
+        if not n:
+            self.locked_lab.setText("還沒有任何筆記本\n\n按左下角「＋ 新增」建立第一本")
+        elif self.vault.unlocked:
+            self.locked_lab.setText("🔓\n\n雙擊左邊的筆記本打開")
+        else:
+            self.locked_lab.setText("🔒\n\n雙擊左邊的筆記本，輸入密碼後打開")
         self.stack.setCurrentIndex(0)
 
     # ───────── 筆記本清單 ─────────
@@ -282,7 +286,7 @@ class MainWindow(QMainWindow):
             targets = self._selected_items() or [item]
             multi = len(targets) > 1
             if not multi:
-                m.addAction("開啟（需要密碼）", lambda: self._open_item(item))
+                m.addAction("開啟", lambda: self._open_item(item))
                 m.addAction("改名  F2", self.rename_current)
             cur = item.data(COLOR_ROLE)
             sub = m.addMenu(f"變更 {len(targets)} 本的顏色" if multi else "變更顏色")
@@ -302,7 +306,13 @@ class MainWindow(QMainWindow):
         m.exec(self.nb_list.viewport().mapToGlobal(pos))
 
     # ───────── 開啟 / 鎖定 ─────────
+    def _stay_unlocked(self) -> bool:
+        """設定「解鎖一次後不再詢問」：輸入過主密碼後，到關閉程式或手動鎖定前都不再問。"""
+        return bool(self.vault.get_setting("stay_unlocked"))
+
     def _need_auth(self) -> bool:
+        if self._stay_unlocked() and self.vault.unlocked:
+            return False
         grace = int(self.vault.get_setting("grace_minutes") or 0)
         return not (grace > 0 and self.vault.unlocked and time.time() - self._last_auth < grace * 60)
 
@@ -357,6 +367,8 @@ class MainWindow(QMainWindow):
         return items
 
     def _auth_for_delete(self, n_with_content: int) -> bool:
+        if self.vault.is_setup and self.vault.unlocked and self._stay_unlocked():
+            return True                      # 這次執行已經輸入過主密碼，不再問
         if time.time() < self._delete_ok_until and self.vault.is_setup:
             return True
         what = f"{n_with_content} 本有內容的筆記本" if n_with_content > 1 else "有內容的筆記本"
@@ -368,7 +380,7 @@ class MainWindow(QMainWindow):
             return False
         if ok:
             self._delete_ok_until = time.time() + DELETE_GRACE_SECONDS
-            if self._open_id is None:
+            if self._open_id is None and not self._stay_unlocked():
                 self.vault.lock()            # 刪除不需要金鑰；沒有開著的筆記本就立刻把金鑰從記憶體拿掉
         return ok
 
@@ -401,7 +413,8 @@ class MainWindow(QMainWindow):
             self.vault.delete_notebook(nb_id)
         self.reload_notebooks()              # 內含 _refresh_open_marks()
         if self._open_id is None:
-            self.vault.lock()
+            if not self._stay_unlocked():
+                self.vault.lock()
             self._show_locked()
         self.toast(f"已刪除 {len(ids)} 本筆記本")
 

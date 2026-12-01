@@ -32,8 +32,12 @@
 - 雲端只能有密文；**絕不上傳 DEK / 主密碼 / 救援碼**，也不要把它們寫進 log。`settings` 不同步。
 - `Vault.save_notebook(..., stamp=False)` 只給「合併結果」用；一般修改用預設（會自動蓋時間戳）。介面直接改 `data` 後呼叫 `save_notebook` 即可，不用自己管 `u/p`。
 - 例外：`tests/fixtures/compat/` 內的 `vault.json` / `nb_*.dat` 是**測試用假資料**（密碼 `test-password-123`），可以進 git。
-- PWA 改了 `docs/` 任何檔案要把 `docs/sw.js` 的 `CACHE` 版號 +1。PWA 已部署：https://tyl1618.github.io/NoteVault/ （repo 已改**公開**，GitHub Pages 來源 `main` 的 `/docs`；見 DEVDOC §10.5）。因為 repo 公開，任何真實資料 / 金鑰 / token 都不能進 git。
+- PWA 改了 `docs/` 任何檔案要把 `docs/sw.js` 的 `CACHE` 版號 +1（新增 js 檔也要加進 `SHELL`）。PWA 已部署：https://tyl1618.github.io/NoteVault/ （repo 已改**公開**，GitHub Pages 來源 `main` 的 `/docs`；見 DEVDOC §10.5）。因為 repo 公開，任何真實資料 / 金鑰 / token 都不能進 git。
 - 在 Supabase 建表：`tools/notevault_cloud.sql`（使用者自己執行；RLS 要開著）。
+
+## v0.3.0（DEVDOC §10.7）
+- 桌面版設定 `stay_unlocked`（預設開）：輸入一次主密碼後不再詢問；舊的「每次都問」測試用 fixture 把它關掉。
+- PWA `nvlock.js`：指紋（WebAuthn PRF）+ 6 位數 PIN，包的是 **DEK**（不是主密碼）。WebAuthn 的 `user.id` 要保持 `notevault:<vault_id>` 且 `residentKey:'discouraged'`，否則會蓋掉同網域 VaultMe 的憑證。manifest 是 `display: fullscreen`。
 
 ## DEVDOC 索引
 - 1 概觀（含密碼與救援設計）｜2 檔案結構｜3 環境與相依｜4 打包｜5 Icon｜6 使用者資料｜7 測試｜8 踩雷｜9 變更紀錄｜10 雲端同步與 PWA

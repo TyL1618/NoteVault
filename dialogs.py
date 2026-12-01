@@ -503,11 +503,16 @@ class SettingsDialog(_Base):
         self.setWindowTitle("設定")
         self.lay.addWidget(_title("設定"))
 
+        self.stay = QCheckBox("輸入一次主密碼後，到關閉程式或按「鎖定」前不再詢問")
+        self.stay.setChecked(bool(vault.get_setting("stay_unlocked")))
+        self.lay.addWidget(self.stay)
         self.grace = QSpinBox()
         self.grace.setRange(0, 120)
         self.grace.setSuffix(" 分鐘")
         self.grace.setValue(int(vault.get_setting("grace_minutes") or 0))
-        self.lay.addWidget(QLabel("解鎖後免再輸入密碼的時間"))
+        self.grace.setEnabled(not self.stay.isChecked())
+        self.stay.toggled.connect(lambda on: self.grace.setEnabled(not on))
+        self.lay.addWidget(QLabel("（關閉上面那個選項時）解鎖後免再輸入密碼的時間"))
         self.lay.addWidget(self.grace)
         self.lay.addWidget(_hint("0 = 每次雙擊筆記本都要輸入密碼（最安全）。設成 5 就是 5 分鐘內再開別本不用重打。"))
 
@@ -531,6 +536,7 @@ class SettingsDialog(_Base):
 
     def _close(self):
         self.vault.set_setting("grace_minutes", self.grace.value())
+        self.vault.set_setting("stay_unlocked", self.stay.isChecked())
         self.accept()
 
     def _change_pw(self):

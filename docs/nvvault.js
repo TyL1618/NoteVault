@@ -113,6 +113,15 @@
     async unlock(password) { this.dek = await this._dekFromPassword(password); }
     async verifyPassword(password) { try { await this._dekFromPassword(password); return true; } catch (e) { if (e instanceof WrongPassword) return false; throw e; } }
     lock() { this.dek = null; this.last.clear(); }
+    get vaultId() { return this.index ? this.index.vault_id : null; }
+    /** 已解鎖時取出 DEK 的複本（只給「快速解鎖」包裝用；不要存明文、不要上傳）。 */
+    exportDek() { return new Uint8Array(this._needDek()); }
+    /** 用快速解鎖還原出來的 DEK 解鎖（不需要主密碼）。DEK 長度不對就拒絕。 */
+    unlockWithDek(dek) {
+      if (!this.isSetup) throw new VaultError('尚未設定密碼庫');
+      if (!(dek instanceof Uint8Array) || dek.length !== 32) throw new VaultError('金鑰格式不正確');
+      this.dek = new Uint8Array(dek);
+    }
     async changePassword(oldPw, newPw) {
       const dek = await this._dekFromPassword(oldPw);
       Vault.checkNewPassword(newPw);

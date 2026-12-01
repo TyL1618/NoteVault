@@ -3,7 +3,7 @@
   'use strict';
   const { Vault, notebookColor, PALETTE, VaultError, WrongPassword } = window.NVVault;
   const U = window.NVUrl, C = window.NVCrypto;
-  const APP_VERSION = '0.1.0';
+  const APP_VERSION = '0.3.0';
 
   /* ───────── Supabase（與 WealthMatrix / VaultMe / WorkPulse 同一個專案；公開金鑰，資料靠 RLS 保護） ───────── */
   const SB_URL = 'https://glbvqhfjqjsnboqkvgjg.supabase.co';
@@ -16,7 +16,7 @@
   const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* 無痕模式等 */ } };
 
   const S = {
-    vault: null, sync: null, sb: null, user: null,
+    vault: null, sync: null, sb: null, user: null, quick: null,
     nbId: null, data: null, q: '', selecting: false, picked: new Set(), notesOpen: false, nbQ: '',
     syncState: 'off', syncText: '', modal: 0,
     cfg: Object.assign({ autolock: 5 }, lsGet('notevault.cfg', {})),
@@ -80,7 +80,7 @@
       if (pw == null) return false;
       try {
         if (opts && opts.verifyOnly) { if (await S.vault.verifyPassword(pw)) return true; toast('密碼錯誤'); }
-        else { toast('解鎖中…', 8000); await S.vault.unlock(pw); toast('已解鎖'); afterUnlock(); return true; }
+        else { toast('解鎖中…', 8000); await S.vault.unlock(pw); toast('已解鎖'); afterUnlock(); setTimeout(offerQuick, 400); return true; }
       } catch (e) { if (e instanceof WrongPassword) toast('密碼錯誤'); else { toast(e.message || String(e)); return false; } }
     }
   }
@@ -91,6 +91,107 @@
     S.vault.lock(); S.data = null; S.picked.clear(); S.selecting = false;
     if (S.nbId) { S.nbId = null; }
     render(); if (!silent) toast('已鎖定');
+    if (quickStatus().enrolled) showLockScreen();           // 有設定指紋 / PIN：直接跳出解鎖畫面
+  }
+
+  /* ───────── 快速解鎖（指紋 / 6 位數 PIN；邏輯在 nvlock.js） ───────── */
+  const lk = id => document.getElementById(id);
+  const quickStatus = () => (S.quick && S.vault && S.vault.vaultId) ? S.quick.status(S.vault.vaultId) : { bio: false, pin: false, enrolled: false, optOut: false };
+  function setLockMode(mode, hasBio, hasPin) {
+    lk('lk-bio').classList.toggle('hidden', mode !== 'bio');
+    lk('lk-pin').classList.toggle('hidden', mode !== 'pin');
+    lk('lk-to-pin').classList.toggle('hidden', !(mode === 'bio' && hasPin));
+    lk('lk-to-bio').classList.toggle('hidden', !(mode === 'pin' && hasBio));
+  }
+  async function showLockScreen() {
+    const st = quickStatus(); if (!st.enrolled) return;
+    lk('lockscreen').classList.remove('hidden'); lk('lk-err').textContent = ''; lk('lk-pin-input').value = '';
+    const avail = await S.quick.platformAuthAvailable(), bio = st.bio && avail;
+    if (!bio && !st.pin) { setLockMode('pin', false, false); lk('lk-err').textContent = '這台裝置無法使用指紋，請改用主密碼'; return; }
+    setLockMode(bio ? 'bio' : 'pin', bio, st.pin);
+    if (bio) runBioUnlock(); else lk('lk-pin-input').focus();
+  }
+  function hideLockScreen() { lk('lockscreen').classList.add('hidden'); lk('lk-pin-input').value = ''; lk('lk-pin-input').blur(); }
+  function finishQuickUnlock(dek) {
+    S.vault.unlockWithDek(dek); hideLockScreen(); afterUnlock(); render(false); toast('已解鎖');
+  }
+  async function runBioUnlock() {
+    if (S.bioBusy) return; S.bioBusy = true;
+    const err = lk('lk-err'), txt = lk('lk-bio-text'); err.textContent = ''; txt.textContent = '請完成指紋 / Face ID 驗證…';
+    try { finishQuickUnlock(await S.quick.unlockBio(S.vault.vaultId)); }
+    catch (e) { txt.textContent = '輕觸下方按鈕，用指紋 / Face ID 解鎖'; err.textContent = '指紋驗證未完成，請再試一次'; console.warn('bio unlock', e); }
+    finally { S.bioBusy = false; }
+  }
+  async function runPinUnlock() {
+    const pin = lk('lk-pin-input').value, err = lk('lk-err'); err.textContent = '';
+    if (!S.quick.isValidPin(pin)) return;
+    try { finishQuickUnlock(await S.quick.unlockPin(pin, S.vault.vaultId)); }
+    catch (e) {
+      lk('lk-pin-input').value = '';
+      if (e instanceof window.NVLock.TooManyFails) { hideLockScreen(); toast('PIN 錯誤次數過多，已停用快速解鎖，請用主密碼', 4500); }
+      else if (e instanceof window.NVLock.BadPin) err.textContent = `PIN 錯誤（剩 ${e.left} 次）`;
+      else { err.textContent = '解鎖失敗：' + (e.message || e); console.warn('pin unlock', e); }
+    }
+  }
+  lk('lk-bio-btn').addEventListener('click', runBioUnlock);
+  lk('lk-pin-input').addEventListener('input', e => { e.target.value = e.target.value.replace(/\D/g, '').slice(0, 6); if (e.target.value.length === 6) runPinUnlock(); });
+  lk('lk-pin-input').addEventListener('keydown', e => { if (e.key === 'Enter') runPinUnlock(); });
+  lk('lk-to-pin').addEventListener('click', () => { const st = quickStatus(); setLockMode('pin', st.bio, st.pin); lk('lk-err').textContent = ''; lk('lk-pin-input').focus(); });
+  lk('lk-to-bio').addEventListener('click', () => { const st = quickStatus(); setLockMode('bio', st.bio, st.pin); runBioUnlock(); });
+  lk('lk-to-pw').addEventListener('click', () => { hideLockScreen(); askPassword('輸入主密碼解鎖'); });
+
+  /** 設定 / 重設快速解鎖：指紋（若這台支援）+ 6 位數備援 PIN。 */
+  async function enrollQuick() {
+    if (!(await ensureUnlocked())) return;
+    const vid = S.vault.vaultId, avail = await S.quick.platformAuthAvailable(), st0 = S.quick.status(vid);
+    const done = { bio: st0.bio, pin: st0.pin };
+    const r = await sheet(`<h3>設定快速解鎖</h3>
+      <div class="small muted">下次開啟 NoteVault 用指紋 / Face ID 解鎖，不必再輸入主密碼。再設一組 6 位數 PIN 當備援（指紋失敗、或這台沒有指紋時用）。</div>
+      <div class="${avail ? '' : 'hidden'}" style="margin-top:12px"><button class="btn primary block" data-r="bio" id="q-bio">啟用指紋 / Face ID</button></div>
+      <label class="field"><span>6 位數備援 PIN</span><input class="pin-input" id="q-pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" placeholder="● ● ● ● ● ●"></label>
+      <label class="field"><span>再輸入一次</span><input class="pin-input" id="q-pin2" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" placeholder="● ● ● ● ● ●"></label>
+      <button class="btn block" data-r="pin" id="q-pinbtn">設定 PIN</button>
+      <div class="small" id="q-msg" style="min-height:20px;margin-top:8px"></div>
+      <div class="actions"><button class="btn" data-r="skip">略過</button><button class="btn primary" data-r="done" id="q-done" disabled>完成</button></div>`,
+      { sticky: true, noFocus: true, setup: (ov, close) => {
+        const msg = (t, bad) => { const m = ov.querySelector('#q-msg'); m.textContent = t; m.style.color = bad ? '#ff8a9e' : 'var(--ok)'; };
+        const refresh = () => {
+          ov.querySelector('#q-bio').textContent = done.bio ? '✓ 指紋已啟用（再按一次可重設）' : '啟用指紋 / Face ID';
+          ov.querySelector('#q-pinbtn').textContent = done.pin ? '✓ PIN 已設定（再按一次可重設）' : '設定 PIN';
+          ov.querySelector('#q-done').disabled = !(done.bio || done.pin);
+        };
+        refresh();
+        ov.addEventListener('click', async ev => {
+          const b = ev.target.closest('[data-r]'); if (!b) return;
+          const act = b.dataset.r;
+          if (act === 'skip') { if (!quickStatus().enrolled) S.quick.setOptOut(vid); return close(false); }
+          if (act === 'done') return close(true);
+          b.disabled = true;
+          try {
+            if (act === 'bio') {
+              msg('請完成指紋 / Face ID 驗證…');
+              await S.quick.enrollBio(S.vault.exportDek(), vid, S.user && S.user.email);
+              done.bio = true; msg('指紋已啟用');
+            } else if (act === 'pin') {
+              const p1 = ov.querySelector('#q-pin').value, p2 = ov.querySelector('#q-pin2').value;
+              if (!S.quick.isValidPin(p1)) return msg('PIN 必須是 6 位數字', true);
+              if (p1 !== p2) return msg('兩次輸入的 PIN 不一樣', true);
+              await S.quick.enrollPin(p1, S.vault.exportDek(), vid);
+              ov.querySelector('#q-pin').value = ''; ov.querySelector('#q-pin2').value = '';
+              done.pin = true; msg('PIN 已設定');
+            }
+          } catch (e) {
+            msg(e.name === 'NoPrf' ? e.message + '，請改設 PIN' : (act === 'bio' ? '指紋設定未完成：' : '設定失敗：') + (e.message || e), true);
+          } finally { b.disabled = false; refresh(); }
+        });
+      } });
+    if (r) toast(done.bio && done.pin ? '快速解鎖已設定（指紋 + PIN）' : done.bio ? '指紋解鎖已設定，建議再設一組 PIN 當備援' : '已設定 PIN 解鎖', 3500);
+  }
+  /** 第一次用主密碼解鎖後，邀請設定快速解鎖（選過「略過」就不再問，之後在設定裡開）。 */
+  async function offerQuick() {
+    if (!S.vault.unlocked || !S.vault.vaultId || S.modal) return;
+    const st = quickStatus(); if (st.enrolled || st.optOut) return;
+    await enrollQuick();
   }
   function bumpActive() { S.lastActive = Date.now(); }
   setInterval(() => {
@@ -146,7 +247,7 @@
       { id: 'later', label: '先不動（保持離線使用，之後再說）' }]);
     S.mismatchOpen = false;
     if (r === 'cloud') {
-      if (await confirmBox('改用雲端的密碼庫？', '這台目前的所有筆記本會被<b>清除</b>，換成雲端的。要用雲端那份的主密碼解鎖。', '清除並下載', true)) { await S.sync.useCloud(); S.nbId = null; S.data = null; render(); }
+      if (await confirmBox('改用雲端的密碼庫？', '這台目前的所有筆記本會被<b>清除</b>，換成雲端的。要用雲端那份的主密碼解鎖。', '清除並下載', true)) { await S.sync.useCloud(); S.quick.clear(); S.nbId = null; S.data = null; render(); }
     } else if (r === 'local') {
       if (await confirmBox('用這台覆蓋雲端？', '雲端現有的筆記本資料會被<b>永久刪除</b>（其他裝置的那一份也會在下次同步時被這台取代）。', '覆蓋雲端', true)) await S.sync.overwriteCloud();
     }
@@ -232,7 +333,7 @@
   /* ───────── 動作 ───────── */
   const ACT = {
     back() { S.nbId = null; S.data = null; S.picked.clear(); S.selecting = false; render(true); },
-    lock() { if (S.vault.unlocked) lockNow(false); else toast('目前就是鎖定狀態'); },
+    lock() { if (S.vault.unlocked) lockNow(false); else if (quickStatus().enrolled) showLockScreen(); else toast('目前就是鎖定狀態'); },
     async syncNow() {
       if (!S.user) return settingsSheet();
       toast('同步中…'); await S.sync.syncNow();
@@ -249,7 +350,7 @@
       toast('建立中…', 6000);
       const recovery = await S.vault.create(pw);
       await showRecovery(recovery);
-      afterUnlock(); render(true); touched();
+      afterUnlock(); render(true); touched(); setTimeout(offerQuick, 400);
     },
     async restoreCloud() { return settingsSheet('cloud'); },
     importFiles() { pickFiles(); },
@@ -408,7 +509,11 @@
          <label class="field"><span>電子郵件</span><input id="cl_mail" type="email" autocomplete="username"></label>
          <label class="field"><span>雲端帳號密碼</span><input id="cl_pw" type="password" autocomplete="current-password"></label>
          <div class="row"><button class="btn primary" data-r="signin">登入並同步</button></div>`;
-    const sec = v.isSetup ? `<h4>安全</h4><div class="row">
+    const qs = quickStatus();
+    const sec = v.isSetup ? `<h4>快速解鎖</h4>
+        <div class="small muted">指紋：${qs.bio ? '✓ 已啟用' : '未啟用'}　6 位數 PIN：${qs.pin ? '✓ 已設定' : '未設定'}<br>開啟 App 時用指紋 / PIN 解鎖，不必每次輸入主密碼。</div>
+        <div class="row"><button class="btn" data-r="quick">${qs.enrolled ? '重設快速解鎖' : '設定指紋 / PIN'}</button>${qs.enrolled ? '<button class="btn" data-r="quickoff">關閉快速解鎖</button>' : ''}</div>
+        <h4>安全</h4><div class="row">
         <button class="btn" data-r="chpw">更改主密碼</button><button class="btn" data-r="newrec">重新產生救援碼</button></div>
         <label class="field"><span>閒置自動鎖定</span><select id="autolock">${[[0, '不自動鎖定'], [1, '1 分鐘'], [3, '3 分鐘'], [5, '5 分鐘'], [15, '15 分鐘'], [60, '1 小時']].map(([m, l]) => `<option value="${m}" ${S.cfg.autolock === m ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
         <h4>備份</h4><div class="row"><button class="btn" data-r="export">下載加密備份檔</button></div>
@@ -426,6 +531,8 @@
     if (r.act === 'signin') { if (!r.mail || !r.pw) return toast('請填寫電子郵件與密碼'); return cloudSignIn(r.mail.trim(), r.pw); }
     if (r.act === 'signout') return cloudSignOut();
     if (r.act === 'syncNow') { toast('同步中…'); return S.sync.syncNow(); }
+    if (r.act === 'quick') return enrollQuick();
+    if (r.act === 'quickoff') { S.quick.clear(); S.quick.setOptOut(S.vault.vaultId); return toast('已關閉快速解鎖，之後用主密碼解鎖'); }
     if (r.act === 'chpw') return changePassword();
     if (r.act === 'newrec') return newRecovery();
     if (r.act === 'export') return exportBackup();
@@ -454,7 +561,7 @@
   async function wipeLocal() {
     const t = await askText('清除這台的所有資料', '輸入「清除」確認', '', { hint: '主密碼與所有筆記本會從這台裝置移除。若雲端沒有備份就救不回來。' });
     if (t !== '清除') return;
-    await S.vault.wipeEverything(); if (S.sync && S.user) { await cloudSignOut(); }
+    await S.vault.wipeEverything(); S.quick.clear(); if (S.sync && S.user) { await cloudSignOut(); }
     S.nbId = null; S.data = null; lsSet('notevault.sync', null); render(true); toast('已清除');
   }
   function pickFiles() {
@@ -510,8 +617,11 @@
       document.body.innerHTML = `<div class="welcome"><h1>無法開啟本機儲存</h1><div class="muted">${esc(e.message || e)}<br>請確認不是無痕模式，且瀏覽器允許網站儲存資料。</div></div>`; return;
     }
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    let ls = null; try { ls = window.localStorage; ls.getItem('x'); } catch (e) { const m = new Map(); ls = { getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k) }; }
+    S.quick = window.NVLock.createQuickLock({ storage: ls });
     initCloud();
     render(true);
+    if (S.vault.isSetup && quickStatus().enrolled) showLockScreen();      // 開啟 App 就要先用指紋 / PIN 解鎖
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
     window.__NV = S;                                   // 除錯 / 自動化測試用
   }

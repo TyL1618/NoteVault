@@ -24,6 +24,7 @@ def win(qapp, monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "user_data_dir", lambda: tmp_path)
     v = Vault(tmp_path / "vault")
     v.create("pass-1234")
+    v.set_setting("stay_unlocked", False)        # 舊的「每次都問 / 刪完就鎖」行為由這份 fixture 測；新預設另有測試
     v.lock()
     import main
     monkeypatch.setattr(main, "save_settings", lambda s: None)
@@ -276,6 +277,30 @@ def test_multi_delete_asks_password_once_then_grace(win, monkeypatch):
     win.nb_list.item(0).setSelected(True)
     win.delete_selected()
     assert len(calls) == 2 and win.nb_list.count() == 0
+
+
+def test_stay_unlocked_asks_password_only_once(win, monkeypatch):
+    """預設（stay_unlocked）：輸入一次主密碼後，開別本、刪除都不再問，金鑰也不會被刪除流程鎖掉。"""
+    import main
+    monkeypatch.setattr(main, "confirm", lambda *a, **k: True)
+    del win.authenticate                                 # 還原 fixture 對 authenticate 的假替換（回到真的類別方法）
+    win.vault.set_setting("stay_unlocked", True)
+    calls = _fake_auth(win, monkeypatch)
+    _make_notebooks(win, ["A", "B", "C"])
+    assert not win.vault.unlocked
+    win._open_item(win.nb_list.item(0))
+    assert len(calls) == 1 and win.vault.unlocked
+    win._open_item(win.nb_list.item(1))                  # 開第二本：不再問
+    win._open_item(win.nb_list.item(2))
+    assert len(calls) == 1 and win._open_id == win.nb_list.item(2).data(Qt.ItemDataRole.UserRole)
+    win.nb_list.clearSelection()
+    win.nb_list.item(0).setSelected(True)
+    win.delete_selected()                                # 刪有內容的筆記本：也不再問
+    assert len(calls) == 1 and win.nb_list.count() == 2 and win.vault.unlocked
+    win.lock_all()                                       # 手動鎖定後才會再問
+    assert not win.vault.unlocked
+    win._open_item(win.nb_list.item(0))
+    assert len(calls) == 2
 
 
 def test_delete_empty_notebook_needs_no_password(win, monkeypatch):

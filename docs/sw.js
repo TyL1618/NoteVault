@@ -1,8 +1,8 @@
 // NoteVault Service Worker：外殼「網路優先、離線退回快取」，所以離線也能開；改了 docs/ 內任何檔案請把 CACHE 版號 +1。
-const CACHE = 'nv-v1';
+const CACHE = 'nv-v2';
 const CDN_CACHE = 'nv-cdn-v1';
 const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'nvcrypto.js', 'nvmerge.js', 'nvvault.js', 'nvsync.js', 'nvurl.js',
-  'nvcloud.js', 'manifest.json', 'icon-192.png', 'icon-512.png'];
+  'nvcloud.js', 'nvlock.js', 'manifest.json', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)));

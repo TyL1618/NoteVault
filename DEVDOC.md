@@ -15,7 +15,7 @@
 - 忘記密碼 → 救援碼重設。兩者都丟 → 無解（`Vault.wipe_everything()` 清空重來）。
 - **刻意沒有「寄信到信箱重設」**：資料是本機加密，信箱能重設就代表金鑰存在別處（要架伺服器 + 金鑰託管），等於削弱加密；所以改成救援碼。若日後真要，需另做 Cloudflare Worker / Supabase 託管並接受風險，先跟使用者討論。
 - 筆記本**名稱是明文**（清單不用密碼就能看、能改名）。網址、備註、帳號、密碼、筆記全在密文裡。若要連名稱也藏，需改成解鎖後才顯示清單（會違反「雙擊才要密碼」的原始需求）。
-- 每次雙擊都驗證密碼（`grace_minutes=0`）；設定可改 N 分鐘免再輸入。進設定、重新產生救援碼也要驗證。
+- **v0.3.0 起預設「輸入一次主密碼後，到關閉程式或按鎖定前不再詢問」**（設定 `stay_unlocked`，預設 True，每台裝置各自、不同步）：開別本、進設定、刪除有內容的筆記本都不再問，刪除後也不會把金鑰鎖掉。關掉這個選項才回到舊行為：每次雙擊都驗證（`grace_minutes=0`），或設 N 分鐘免再輸入。重新產生救援碼 / 變更密碼仍會要求輸入（對話框本身要密碼）。取捨：這台電腦解鎖後離開座位，別人就能直接看；要更保守就關掉該選項或用「鎖定」按鈕。
 - **刪除**：只有「存過內容」（有 `nb_*.dat`）的筆記本才要密碼，全新空筆記本不用（確認框會註明）；驗證一次後 `DELETE_GRACE_SECONDS`（180 秒）內連續刪除免再輸入，獨立於 `grace_minutes`，鎖定時清零；沒有開著的筆記本時驗證完立刻 `vault.lock()`（刪除不需要金鑰）。可多選一次刪。
 - 複製密碼 30 秒後自動清剪貼簿（內容沒變才清）。
 
@@ -80,6 +80,7 @@
 - 標題列目前是「做法 A」（只改色）。若要完全自繪（把按鈕放進標題列），需 frameless + 處理 `WM_NCHITTEST` 才能保留拖曳 / 貼邊分割 / 縮放，工作量大，尚未做。
 
 ## 9. 變更紀錄
+- 2026-12-02 v0.3.0：**不用每次輸入密碼 + PWA 全螢幕 + PWA 指紋 / PIN 解鎖**。桌面版新增設定 `stay_unlocked`（預設開，輸入一次主密碼後直到關閉 / 鎖定都不再問）；PWA `manifest.json` 改 `display: fullscreen`（`display_override` fullscreen → standalone → minimal-ui，同 VaultMe）；PWA 新增 `nvlock.js`：開啟 App 先用指紋（WebAuthn PRF）或 6 位數備援 PIN 解鎖，詳見 §10.7。`sw.js` CACHE → `nv-v2`。
 - 2026-11-30 v0.2.0：**雲端同步 + PWA**。桌面版新增雲端同步（設定 → 雲端同步 / 狀態列；新電腦可「從雲端還原」）；新增手機 / 電腦網頁版 `docs/`；新增無狀態合併（`cloudmerge.py` ↔ `nvmerge.js`）；`vault.json` 與筆記本內容多了向下相容的同步欄位；Python 與 JS 共用測試資料。詳見 §10。
 - 2026-11-30 v0.1.3：筆記本清單可多選（Ctrl / Shift）一次刪除；刪除驗證一次後 3 分鐘內免再輸入；修正按「刪除」按鈕會讓選取高亮消失；確認框改中文按鈕（`dialogs.confirm`）。
 - 2026-11-30 v0.1.2：筆記本固定顏色標記（色點 + 左側淡染，右鍵可改色）、筆記本搜尋框。
@@ -130,7 +131,7 @@
 - 檔案在 `docs/`（純靜態，無建置）。**2026-11-30 已把 repo 改公開並部署到 GitHub Pages（來源 `main` 的 `/docs`）：https://tyl1618.github.io/NoteVault/** ，push 後約 1 分鐘生效。改公開前掃過完整歷史（7 個 commit）沒有金鑰 / 真實資料；程式碼本身沒有祕密，資料都是密文，Supabase 金鑰是公開的 publishable key。⚠ repo 是公開的：**絕不能把真實的 `vault.json` / `nb_*.dat` / `cloud.json` / 金鑰 commit 進來**（`tests/fixtures/compat/` 是假資料）。
 - 第一次：到 Supabase SQL Editor 執行 `tools/notevault_cloud.sql` 建表；PWA 設定裡用雲端帳號登入。手機：用瀏覽器開網址 →「加到主畫面」。
 - PWA 功能：建立 / 匯入（桌面版檔案或備份檔）/ 從雲端還原、筆記本 CRUD + 顏色 + 排序、網址清單（主網域排序、搜尋、批次貼上、多選刪除、複製帳密 30 秒後清剪貼簿、隨機密碼產生）、筆記、閒置自動鎖定（預設 5 分鐘；背景超過 2 分鐘回來也鎖）、改主密碼 / 重產救援碼、下載加密備份。
-- PWA **沒有**：網站預覽抓取（瀏覽器 CORS 不允許；只顯示桌面版已存在 `meta.icon` 的小圖示）、自訂縮圖顯示 / 編輯、指紋解鎖、拖曳排序（用選單「往上 / 往下移」）。
+- PWA **沒有**：網站預覽抓取（瀏覽器 CORS 不允許；只顯示桌面版已存在 `meta.icon` 的小圖示）、自訂縮圖顯示 / 編輯、拖曳排序（用選單「往上 / 往下移」）。（指紋 / PIN 解鎖 v0.3.0 已做，見 §10.7。）
 - 改了 `docs/` 內任何檔案要把 `sw.js` 的 `CACHE` 版號 +1。
 
 ### 10.6 已知限制 / 沒驗證到的
@@ -140,3 +141,12 @@
 - 雲端不是唯一備份：Supabase 免費方案專案閒置會暫停，請偶爾下載加密備份（PWA 設定 / 桌面版設定）並另外保存救援碼。
 - 單一筆記本太大（含很多自訂縮圖 base64）時上傳整個密文會變慢；之後可把縮圖拆成獨立列。
 - 桌面版把雲端登入的 refresh token 存在 `%AppData%\NoteVault\cloud.json`（不存密碼；該 token 只能讀寫你自己的密文列）；PWA 存在瀏覽器 localStorage。
+
+### 10.7 PWA 快速解鎖與全螢幕（v0.3.0）
+- **全螢幕**：`manifest.json` 的 `display: "fullscreen"`＋`display_override`；index.html 已有 `viewport-fit=cover`、`apple-mobile-web-app-status-bar-style=black-translucent`、頂欄用 `env(safe-area-inset-*)` 留邊。⚠ 已經「加到主畫面」的人要**移除圖示後重新加入**才會套用新的 display（Android 的 WebAPK 有時會自己更新，但不保證）；iOS 沒有真正的 fullscreen，只有 standalone 配 black-translucent 的滿版效果。
+- **快速解鎖（`docs/nvlock.js`，Node 與瀏覽器共用，PIN 部分有 `tests/js/lock.test.js`）**：開啟 App 若已設定 → 蓋一個全螢幕鎖定畫面，指紋自動跳出，失敗或沒有指紋就用 6 位數 PIN；「改用主密碼」可退回原本流程。手動鎖定 / 閒置鎖定 / 背景超過 2 分鐘回來，都會回到這個畫面。
+  - **包的是 DEK，不是主密碼**（VaultMe 包的是主密碼）：DEK 外洩不會連帶洩漏使用者可能在別處重複使用的主密碼；改主密碼 / 用救援碼重設都不影響已設定的快速解鎖（DEK 不變）。AES-GCM 的 AAD = `nv-quick:<vault_id>`，所以密碼庫被換掉（「改用雲端的」「清除重來」）後舊包裝自動失效，這兩個流程也會主動 `clear()`。
+  - 指紋：WebAuthn PRF 擴充（`rpId = location.hostname`，與 VaultMe 同網域 tyl1618.github.io）；PRF 輸出只在通過生物辨識後取得、不落地。**`user.id` 刻意用 `notevault:<vault_id>` 並設 `residentKey: 'discouraged'`**，避免蓋掉同網域 VaultMe 的指紋憑證。需要 Chrome / Android 較新版本或 iOS 18+；不支援時會提示改設 PIN。
+  - PIN：PBKDF2-SHA256 310,000 次；連續錯 10 次清除快速解鎖（只能用主密碼）。⚠ 6 位數只有 100 萬種組合，**拿到手機 localStorage 的人可以離線暴力破解 PIN**，所以 PIN 是「方便」不是「強」；指紋（PRF）才是綁定硬體的。VaultMe 同一個取捨。
+  - 儲存：`localStorage['notevault.lock']`（`{vid, cred?, pin?, fails, optOut}`，只有密文包裝）。第一次用主密碼解鎖 / 建立密碼庫後會邀請設定；選「略過」就不再問（`optOut`），之後在 設定 →「快速解鎖」開。
+  - `Vault.exportDek()` / `unlockWithDek(dek)` 是給這個功能用的；DEK 不寫檔、不上傳。
