@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import base64
 
+import math
+
 from PyQt6.QtCore import QObject, QPointF, QRect, QRectF, QRunnable, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import (QBrush, QColor, QFont, QFontMetrics, QImage, QLinearGradient, QPainter, QPainterPath,
-                         QPen, QPixmap)
-from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton, QScrollArea,
-                             QStackedWidget, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
+                         QPen, QPixmap, QTextOption)
+from PyQt6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton,
+                             QScrollArea, QSizePolicy, QStackedWidget, QStyle, QStyledItemDelegate, QTextEdit,
+                             QVBoxLayout, QWidget)
 
 import preview
 import urltools
@@ -411,15 +414,46 @@ def new_preview_signals(parent: QObject) -> _PreviewSignals:
     return _PreviewSignals(parent)
 
 
+THUMB_MIN_H, THUMB_MAX_BOX_H = 96, 240
+THUMB_ASPECT = 9 / 16                  # 縮圖區的寬高比：高度 = 寬度 × 9/16（夾在上下限之間），圖片在裡面等比縮放並置中
+
+
 class ThumbLabel(QWidget):
-    """縮圖區：有圖就等比縮放置中，沒有就畫網域字母圓章。"""
+    """縮圖區：高度跟著寬度走（16:9，有上下限），有圖就等比縮放、水平垂直置中，絕不裁切；沒有圖就畫網域字母圓章。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(180)
+        sp = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        sp.setHeightForWidth(True)
+        self.setSizePolicy(sp)
+        self.setMinimumWidth(0)
         self._pm: QPixmap | None = None
         self._letter = "?"
         self._note = ""
+
+    @staticmethod
+    def box_height(width: int) -> int:
+        return int(max(THUMB_MIN_H, min(width * THUMB_ASPECT, THUMB_MAX_BOX_H)))
+
+    @staticmethod
+    def fit_rect(pw: int, ph: int, r: QRectF) -> QRectF:
+        """圖片（pw×ph）在區域 r 裡的位置與大小：等比縮放、水平垂直置中、不超出 r；小圖最多放大 2 倍。"""
+        pw, ph = max(1, pw), max(1, ph)
+        k = min(r.width() / pw, r.height() / ph, 2.0)
+        tw, th = max(1.0, int(pw * k)), max(1.0, int(ph * k))
+        return QRectF(r.left() + (r.width() - tw) / 2, r.top() + (r.height() - th) / 2, tw, th)
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, w: int) -> int:
+        return self.box_height(w)
+
+    def sizeHint(self) -> QSize:
+        return QSize(240, self.box_height(240))
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(40, THUMB_MIN_H)
 
     def set_content(self, pm: QPixmap | None, letter: str, note: str = ""):
         self._pm, self._letter, self._note = pm, (letter or "?")[:1].upper(), note
@@ -438,38 +472,138 @@ class ThumbLabel(QWidget):
         if self._pm is not None and not self._pm.isNull():
             p.save()
             p.setClipPath(path)
-            scaled = self._pm.scaled(int(r.width()), int(r.height()), Qt.AspectRatioMode.KeepAspectRatio,
+            # 等比縮放塞進區域（不裁切）；小圖（例如 favicon）最多放大 2 倍，避免糊成一團
+            t = self.fit_rect(self._pm.width(), self._pm.height(), r)
+            scaled = self._pm.scaled(int(t.width()), int(t.height()), Qt.AspectRatioMode.IgnoreAspectRatio,
                                      Qt.TransformationMode.SmoothTransformation)
-            p.drawPixmap(int(r.left() + (r.width() - scaled.width()) / 2),
-                         int(r.top() + (r.height() - scaled.height()) / 2), scaled)
+            p.drawPixmap(int(t.left()), int(t.top()), scaled)
             p.restore()
         else:
             c = r.center()
+            rad = max(14.0, min(36.0, r.height() * 0.28, r.width() * 0.28))      # 圓章也跟著區域大小縮放
+            show_note = bool(self._note) and r.height() >= 120
+            if show_note:
+                c = QPointF(c.x(), c.y() - 10)
             p.setPen(QPen(QColor(Colors.ACCENT_DARK), 2))
             p.setBrush(QColor("#0c2236"))
-            p.drawEllipse(c, 36, 36)
-            f = QFont(Fonts.UI, 26)
+            p.drawEllipse(c, rad, rad)
+            f = QFont(Fonts.UI)
+            f.setPixelSize(max(10, int(rad * 0.72)))
             f.setBold(True)
             p.setFont(f)
             p.setPen(QColor(Colors.ACCENT))
-            p.drawText(QRectF(c.x() - 36, c.y() - 36, 72, 72), Qt.AlignmentFlag.AlignCenter, self._letter)
-            if self._note:
+            p.drawText(QRectF(c.x() - rad, c.y() - rad, rad * 2, rad * 2), Qt.AlignmentFlag.AlignCenter, self._letter)
+            if show_note:
                 p.setFont(QFont(Fonts.UI, 9))
                 p.setPen(QColor(Colors.TEXT_MUTED))
-                p.drawText(QRectF(r.left(), r.bottom() - 28, r.width(), 22), Qt.AlignmentFlag.AlignCenter, self._note)
+                p.drawText(QRectF(r.left() + 6, r.bottom() - 28, r.width() - 12, 22), Qt.AlignmentFlag.AlignCenter, self._note)
         p.setPen(QPen(QColor(Colors.BORDER), 1))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(path)
         p.end()
 
 
-def _sel_label(wrap=True, color=Colors.TEXT_PRIMARY, size=13, bold=False, mono=False) -> QLabel:
+class AutoText(QTextEdit):
+    """唯讀、可用滑鼠選取複製的文字區：連很長的網址（沒有空白）也會斷行，高度依目前寬度自動計算，
+    最小寬度幾乎是 0 —— 所以不會把整個面板撐寬、也不會被切掉。取代會把版面撐破的 QLabel(wordWrap)。"""
+
+    def __init__(self, color=Colors.TEXT_PRIMARY, size=13, bold=False, mono=False, parent=None):
+        super().__init__(parent)
+        self.setReadOnly(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.document().setDocumentMargin(0)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        fam = f"font-family:{Fonts.MONO};" if mono else ""
+        self.setStyleSheet(f"QTextEdit {{ color:{color}; font-size:{size}px; {'font-weight:bold;' if bold else ''} {fam}"
+                           "background:transparent; border:none; padding:0; }")
+        self.setFixedHeight(size + 6)
+
+    def setText(self, text: str):
+        self.setPlainText(text or "")
+        self._fit()
+
+    def text(self) -> str:
+        return self.toPlainText()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._fit()
+
+    def _fit(self):
+        w = self.viewport().width()
+        if w <= 0:
+            return
+        self.document().setTextWidth(w)
+        h = int(math.ceil(self.document().size().height())) + 2
+        if h != self.height():
+            self.setFixedHeight(h)
+
+    def sizeHint(self) -> QSize:
+        return QSize(120, self.height())
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(20, self.height())
+
+
+class ResponsiveButtons(QWidget):
+    """一排按鈕：依「目前寬度」自動決定一排放幾顆（每顆至少 min_w 寬），放不下就換行，按鈕等寬、全部看得到。"""
+
+    def __init__(self, buttons: list, min_w: int = 104, parent=None):
+        super().__init__(parent)
+        self._buttons = list(buttons)
+        self._min_w = min_w
+        self._cols = 0
+        self._grid = QGridLayout(self)
+        self._grid.setContentsMargins(0, 0, 0, 0)
+        self._grid.setSpacing(6)
+        self.setMinimumWidth(0)
+        for b in self._buttons:
+            b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            b.setMinimumWidth(0)
+        self._regrid(len(self._buttons))
+
+    def columns_for(self, width: int) -> int:
+        """放得下幾欄：先算「每顆至少 min_w 寬」的上限，再挑不超過上限的最大「約數」，這樣每一排都排滿（6 顆 → 6 / 3 / 2 / 1，不會出現 4+2）。"""
+        n = len(self._buttons)
+        limit = max(1, min(n, width // self._min_w))
+        return max(d for d in range(1, limit + 1) if n % d == 0)
+
+    def _regrid(self, cols: int):
+        if cols == self._cols:
+            return
+        self._cols = cols
+        for b in self._buttons:
+            self._grid.removeWidget(b)
+        for i, b in enumerate(self._buttons):
+            self._grid.addWidget(b, i // cols, i % cols)
+        for c in range(len(self._buttons)):
+            self._grid.setColumnStretch(c, 1 if c < cols else 0)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._regrid(self.columns_for(self.width()))
+
+    def sizeHint(self) -> QSize:
+        return QSize(self._min_w * 2, self._grid.sizeHint().height())
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(self._min_w, self._grid.minimumSize().height())
+
+
+def _sel_label(wrap=True, color=Colors.TEXT_PRIMARY, size=13, bold=False, mono=False):
+    """可選取的文字：要換行的用 AutoText（長網址也會斷行、不撐寬面板）；不換行的（密碼）用 QLabel。"""
+    if wrap:
+        return AutoText(color, size, bold, mono)
     lab = QLabel()
-    lab.setWordWrap(wrap)
     lab.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
     fam = f"font-family:{Fonts.MONO};" if mono else ""
     lab.setStyleSheet(f"color:{color}; font-size:{size}px; {'font-weight:bold;' if bold else ''} {fam}"
                       "background:transparent;")
+    lab.setMinimumWidth(0)
     return lab
 
 
@@ -528,8 +662,10 @@ class PreviewPanel(QWidget):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)   # 內容一律縮到面板寬度，不會左右溢出
         body = QWidget()
         scroll.setWidget(body)
+        self.scroll, self.body = scroll, body
         v = QVBoxLayout(body)
         v.setContentsMargins(0, 0, 6, 0)
         v.setSpacing(6)
@@ -541,9 +677,7 @@ class PreviewPanel(QWidget):
         v.addWidget(self.site)
         self.desc = _sel_label(color=Colors.TEXT_SECONDARY, size=13)
         v.addWidget(self.desc)
-        self.status = QLabel("")
-        self.status.setWordWrap(True)
-        self.status.setStyleSheet(f"color:{Colors.TEXT_MUTED}; font-size:12px; background:transparent;")
+        self.status = AutoText(Colors.TEXT_MUTED, 12)
         v.addWidget(self.status)
 
         v.addSpacing(4)
@@ -582,30 +716,28 @@ class PreviewPanel(QWidget):
         v.addWidget(self.acct_box)
 
         v.addSpacing(6)
-        r1 = QHBoxLayout()
         b_open = make_btn("開啟網站", "primary")
         b_open.clicked.connect(self.openClicked)
         b_copy = make_btn("複製網址")
         b_copy.clicked.connect(self.copyClicked)
         self.b_refresh = make_btn("重新抓取", "ghost", "重新抓取網站標題與縮圖")
         self.b_refresh.clicked.connect(self.refreshClicked)
-        r1.addWidget(b_open)
-        r1.addWidget(b_copy)
-        r1.addWidget(self.b_refresh)
-        v.addLayout(r1)
-        r2 = QHBoxLayout()
         b_edit = make_btn("編輯")
         b_edit.clicked.connect(self.editClicked)
         self.b_thumb = make_btn("自訂縮圖 ▾", "ghost", "自己貼上截圖或選一張圖片當縮圖（優先於網站抓到的）")
         self.b_thumb.clicked.connect(self._thumb_menu)
         b_del = make_btn("刪除", "danger")
         b_del.clicked.connect(self.deleteClicked)
-        r2.addWidget(b_edit)
-        r2.addWidget(self.b_thumb)
-        r2.addWidget(b_del)
-        v.addLayout(r2)
+        # 六顆按鈕依面板寬度自動排成 1~6 欄，永遠不會被切掉
+        self.buttons = ResponsiveButtons([b_open, b_copy, self.b_refresh, b_edit, self.b_thumb, b_del])
         v.addStretch()
-        self.stack.addWidget(scroll)
+        page = QWidget()
+        pl = QVBoxLayout(page)
+        pl.setContentsMargins(0, 0, 0, 0)
+        pl.setSpacing(8)
+        pl.addWidget(scroll, 1)
+        pl.addWidget(self.buttons)                 # 操作按鈕固定在面板底部（不跟著捲動），內容再長也一定看得到
+        self.stack.addWidget(page)
         self._pw_plain = ""
         self._has_thumb = False
 

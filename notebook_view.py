@@ -104,6 +104,7 @@ class NotebookView(Panel):
         ul.setContentsMargins(0, 0, 0, 0)
         ul.setSpacing(6)
         split = QSplitter(Qt.Orientation.Horizontal)
+        self.split = split
         split.setChildrenCollapsible(False)
         self.list = EntryList()
         self.list.itemSelectionChanged.connect(self._on_selection)
@@ -112,11 +113,14 @@ class NotebookView(Panel):
         self.list.customContextMenuRequested.connect(self._context_menu)
         split.addWidget(self.list)
         self.preview = PreviewPanel()
-        self.preview.setMinimumWidth(300)
+        self.preview.setMinimumWidth(200)
+        self.preview.setMinimumHeight(200)
         split.addWidget(self.preview)
         split.setStretchFactor(0, 3)
         split.setStretchFactor(1, 2)
         split.setSizes([560, 360])
+        self.list.setMinimumWidth(160)
+        self.search.setMinimumWidth(80)
         ul.addWidget(split, 1)
         self.count_lab = QLabel("")
         self.count_lab.setStyleSheet(f"color:{Colors.TEXT_MUTED}; font-size:12px; background:transparent;")
@@ -194,6 +198,27 @@ class NotebookView(Panel):
         self.data["notes"] = self.notes.toPlainText()
         self._mark_dirty()
 
+    # ───────── RWD：依目前寬度調整版面 ─────────
+    NARROW_W = 760            # 窄於這個寬度：清單在上、預覽在下（上下分割）；寬的時候左右分割
+    COMPACT_W = 640           # 更窄：工具列按鈕改短字
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._apply_responsive_layout()
+
+    def _apply_responsive_layout(self):
+        w = self.width()
+        want = Qt.Orientation.Vertical if w < self.NARROW_W else Qt.Orientation.Horizontal
+        if self.split.orientation() != want:
+            self.split.setOrientation(want)
+            h = max(self.split.height(), 300)
+            self.split.setSizes([560, 360] if want == Qt.Orientation.Horizontal else [int(h * 0.36), int(h * 0.64)])
+        compact = w < self.COMPACT_W
+        desc = getattr(self, "data", {}).get("sort") == "desc"
+        self.sort_btn.setText(("Z→A" if desc else "A→Z") if compact else ("排序 Z→A" if desc else "排序 A→Z"))
+        self.bulk_btn.setText("批次" if compact else "批次貼上")
+        self.add_btn.setText("＋ 新增" if compact else "＋ 新增網址")
+
     def flush(self):
         """立刻把還沒存的變更寫進加密檔。"""
         self._save_timer.stop()
@@ -237,7 +262,7 @@ class NotebookView(Panel):
         self.list.set_entries(shown, keep, cur_id)
         total = len(self.data["entries"])
         self.count_lab.setText(f"共 {total} 個網址" + (f"，符合 {len(shown)} 個" if len(shown) != total else ""))
-        self.sort_btn.setText("排序 A→Z" if self.data.get("sort") != "desc" else "排序 Z→A")
+        self._apply_responsive_layout()          # 排序鈕文字（窄視窗時用短字）
         self._on_selection()
 
     def _toggle_sort(self):

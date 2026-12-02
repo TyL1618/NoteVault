@@ -323,7 +323,7 @@ class LockPage(QWidget):
             return
         self.go.setEnabled(False)
         self.go.setText("驗證中…")
-        QGuiApplication.processEvents()
+        self.go.repaint()                    # 只重畫按鈕（scrypt 會卡住介面一下）；不用 processEvents，免得連帶處理別的事件、重入
         try:
             self.vault.unlock(self.pw.text())
         except WrongPassword:

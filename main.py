@@ -40,7 +40,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"{APP_TITLE} v{APP_VERSION}")
         self.setWindowIcon(QIcon(str(resource_path("icon.ico"))))
         self.resize(1280, 760)
-        self.setMinimumSize(980, 560)
+        self.setMinimumSize(760, 520)
         self.settings = load_settings({})
         self._last_auth = 0.0           # 上次密碼驗證成功的時間（給「免再輸入 N 分鐘」用）
         self._delete_ok_until = 0.0     # 刪除驗證的有效期限（連續刪很多本時不用每次輸入密碼）
@@ -62,7 +62,8 @@ class MainWindow(QMainWindow):
 
         # ── 左：筆記本清單 ──
         left = Panel("", margins=(14, 14, 14, 12))
-        left.setFixedWidth(290)
+        self.left_panel = left
+        left.setFixedWidth(290)               # 實際寬度由 resizeEvent 依視窗寬度調整（210~320）
         title_row = QHBoxLayout()
         logo = QLabel()
         logo.setPixmap(QIcon(str(resource_path("icon.ico"))).pixmap(30, 30))
@@ -158,6 +159,12 @@ class MainWindow(QMainWindow):
         self.reload_notebooks()
         self._show_locked()
         QApplication.instance().installEventFilter(self)    # 點到清單以外的地方 -> 取消清單的點選高亮
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        w = max(210, min(320, int(self.width() * 0.23)))      # 左邊清單約佔視窗寬度 23%，夾在 210~320 之間
+        if hasattr(self, "left_panel") and self.left_panel.width() != w:
+            self.left_panel.setFixedWidth(w)
 
     def eventFilter(self, obj, ev):
         """在主視窗裡按下滑鼠：不是點在某個筆記本上，就取消清單的「點選」高亮。
