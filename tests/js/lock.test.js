@@ -10,6 +10,88 @@ const mem = () => { const m = new Map(); return { getItem: k => (m.has(k) ? m.ge
 const mk = (storage) => createQuickLock({ storage: storage || mem(), rpId: 'example.test', pinIter: 1000 });
 const dek = () => C.getRandom(32);
 
+/* ── 指紋：用假的 navigator.credentials 測 PRF 路徑與「不支援 PRF → 相容模式」的退路 ── */
+function fakeWebAuthn({ prfEnabled, prfResults, cancelGet }) {
+  const calls = { create: 0, get: 0, getExt: [], createOpts: null };
+  const navigatorFake = { credentials: {
+    async create(opts) { calls.create++; calls.createOpts = opts.publicKey; return { rawId: new Uint8Array([1, 2, 3, 4]).buffer, getClientExtensionResults: () => (prfEnabled ? { prf: { enabled: true } } : {}) }; },
+    async get(opts) {
+      calls.get++; calls.getExt.push(!!(opts.publicKey.extensions && opts.publicKey.extensions.prf));
+      if (cancelGet) { const e = new Error('cancelled'); e.name = 'NotAllowedError'; throw e; }
+      return { getClientExtensionResults: () => (prfResults ? { prf: { results: { first: new Uint8Array(32).fill(7).buffer } } } : {}) };
+    } } };
+  Object.defineProperty(globalThis, 'navigator', { value: navigatorFake, configurable: true, writable: true });
+  return calls;
+}
+const memKeys = () => { const m = new Map(); return { get: async k => m.get(k), set: async (k, v) => { m.set(k, v); }, del: async k => { m.delete(k); }, _m: m }; };
+
+test('指紋 PRF 路徑：支援 PRF 時包的是 PRF 輸出，解鎖還原 DEK（mode = prf）', async () => {
+  const calls = fakeWebAuthn({ prfEnabled: true, prfResults: true });
+  const q = createQuickLock({ storage: mem(), rpId: 'example.test', keyStore: memKeys() }), d = dek();
+  assert.equal(await q.enrollBio(d, 'v1', 'me'), 'prf');
+  assert.equal(q.status('v1').bioMode, 'prf');
+  assert.deepEqual(await q.unlockBio('v1'), d);
+  assert.ok(calls.getExt.every(Boolean));
+});
+
+test('指紋建立參數要和 VaultMe 一致（residentKey preferred、platform、UV required、PRF），但 user.id 不同才不會蓋掉它的憑證', async () => {
+  const calls = fakeWebAuthn({ prfEnabled: true, prfResults: true });
+  const q = createQuickLock({ storage: mem(), rpId: 'example.test', keyStore: memKeys() });
+  await q.enrollBio(dek(), 'vault-abc', 'me@example.com');
+  const pk = calls.createOpts, sel = pk.authenticatorSelection;
+  assert.equal(sel.residentKey, 'preferred', 'discouraged 會讓 Android 走不支援 PRF 的認證器');
+  assert.equal(sel.authenticatorAttachment, 'platform');
+  assert.equal(sel.userVerification, 'required');
+  assert.deepEqual(pk.extensions, { prf: {} });
+  assert.equal(pk.rp.id, 'example.test');
+  assert.equal(Buffer.from(pk.user.id).toString(), 'notevault:vault-abc');    // 不是 VaultMe 用的 email / uuid
+});
+
+test('指紋相容模式：不支援 PRF（create 沒回 prf）也能設定，解鎖要通過 WebAuthn，且 DEK 不以明文存放', async () => {
+  const calls = fakeWebAuthn({ prfEnabled: false, prfResults: false });
+  const storage = mem(), ks = memKeys();
+  const q = createQuickLock({ storage, rpId: 'example.test', keyStore: ks }), d = dek();
+  assert.equal(await q.enrollBio(d, 'v1', 'me'), 'gate');
+  assert.equal(q.status('v1').bioMode, 'gate');
+  assert.equal(calls.create, 1);
+  const raw = storage.getItem('notevault.lock');
+  assert.ok(!raw.includes(Buffer.from(d).toString('base64')), 'localStorage 裡不能有明文 DEK');
+  assert.ok(ks._m.has('gate:v1') && ks._m.get('gate:v1').extractable === false, '裝置金鑰必須是不可匯出的');
+  const before = calls.get;
+  assert.deepEqual(await q.unlockBio('v1'), d);
+  assert.equal(calls.get, before + 1, '解鎖時有呼叫 WebAuthn 驗證');
+});
+
+test('指紋相容模式：PRF 宣稱支援但實際拿不到輸出，也退到相容模式', async () => {
+  fakeWebAuthn({ prfEnabled: true, prfResults: false });
+  const q = createQuickLock({ storage: mem(), rpId: 'example.test', keyStore: memKeys() }), d = dek();
+  assert.equal(await q.enrollBio(d, 'v1', 'me'), 'gate');
+  assert.deepEqual(await q.unlockBio('v1'), d);
+});
+
+test('指紋相容模式：使用者取消驗證就不解鎖；裝置金鑰不見了會明確報錯；換密碼庫 / clear 會刪掉裝置金鑰', async () => {
+  fakeWebAuthn({ prfEnabled: false, prfResults: false });
+  const ks = memKeys(), q = createQuickLock({ storage: mem(), rpId: 'example.test', keyStore: ks }), d = dek();
+  await q.enrollBio(d, 'v1', 'me');
+  fakeWebAuthn({ prfEnabled: false, prfResults: false, cancelGet: true });
+  await assert.rejects(q.unlockBio('v1'), /cancelled/);
+  fakeWebAuthn({ prfEnabled: false, prfResults: false });
+  await ks.del('gate:v1');
+  await assert.rejects(q.unlockBio('v1'), /解鎖金鑰不見了/);
+  await q.enrollBio(d, 'v1', 'me');
+  q.clear();
+  await new Promise(r => setTimeout(r, 5));
+  assert.ok(!ks._m.has('gate:v1'));
+});
+
+test('指紋：使用者取消設定（create 丟 NotAllowedError）要往外丟，不能偷偷退到相容模式', async () => {
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, writable: true, value: { credentials: {
+    async create() { const e = new Error('no'); e.name = 'NotAllowedError'; throw e; } } } });
+  const q = createQuickLock({ storage: mem(), rpId: 'example.test', keyStore: memKeys() });
+  await assert.rejects(q.enrollBio(dek(), 'v1', 'me'), { name: 'NotAllowedError' });
+  assert.equal(q.status('v1').bio, false);
+});
+
 test('PIN：設定後用同一組可還原出 DEK', async () => {
   const q = mk(), d = dek();
   assert.deepEqual(q.status('v1'), { bio: false, pin: false, enrolled: false, optOut: false });

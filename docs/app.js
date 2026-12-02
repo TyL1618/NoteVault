@@ -128,7 +128,10 @@
     try { finishQuickUnlock(await S.quick.unlockPin(pin, S.vault.vaultId)); }
     catch (e) {
       lk('lk-pin-input').value = '';
-      if (e instanceof window.NVLock.TooManyFails) { hideLockScreen(); toast('PIN 錯誤次數過多，已停用快速解鎖，請用主密碼', 4500); }
+      if (e instanceof window.NVLock.TooManyFails) {             // 已清除快速解鎖：留在鎖定畫面，只剩主密碼
+        setLockMode('none', false, false); lk('lk-err').textContent = 'PIN 錯誤次數過多，已停用快速解鎖，請改用主密碼';
+        passwordFromLock();
+      }
       else if (e instanceof window.NVLock.BadPin) err.textContent = `PIN 錯誤（剩 ${e.left} 次）`;
       else { err.textContent = '解鎖失敗：' + (e.message || e); console.warn('pin unlock', e); }
     }
@@ -138,7 +141,11 @@
   lk('lk-pin-input').addEventListener('keydown', e => { if (e.key === 'Enter') runPinUnlock(); });
   lk('lk-to-pin').addEventListener('click', () => { const st = quickStatus(); setLockMode('pin', st.bio, st.pin); lk('lk-err').textContent = ''; lk('lk-pin-input').focus(); });
   lk('lk-to-bio').addEventListener('click', () => { const st = quickStatus(); setLockMode('bio', st.bio, st.pin); runBioUnlock(); });
-  lk('lk-to-pw').addEventListener('click', () => { hideLockScreen(); askPassword('輸入主密碼解鎖'); });
+  /** 在鎖定畫面上改用主密碼：鎖定畫面一直留著（輸入框疊在它上面），輸入成功才收起來；取消就停在鎖定畫面，不會露出首頁。 */
+  async function passwordFromLock() {
+    if (await askPassword('輸入主密碼解鎖')) hideLockScreen();
+  }
+  lk('lk-to-pw').addEventListener('click', passwordFromLock);
 
   /** 設定 / 重設快速解鎖：指紋（若這台支援）+ 6 位數備援 PIN。 */
   async function enrollQuick() {
@@ -170,8 +177,11 @@
           try {
             if (act === 'bio') {
               msg('請完成指紋 / Face ID 驗證…');
-              await S.quick.enrollBio(S.vault.exportDek(), vid, S.user && S.user.email);
-              done.bio = true; msg('指紋已啟用');
+              const mode = await S.quick.enrollBio(S.vault.exportDek(), vid, S.user && S.user.email);
+              done.bio = true;
+              msg(mode === 'gate'
+                ? '指紋已啟用（相容模式）：這台不支援硬體綁定的指紋金鑰（WebAuthn PRF），所以指紋當作「開鎖門檻」，解鎖金鑰存在這支手機的瀏覽器裡、讀不出來也帶不走。建議再設一組 PIN 當備援。'
+                : '指紋已啟用（硬體綁定）');
             } else if (act === 'pin') {
               const p1 = ov.querySelector('#q-pin').value, p2 = ov.querySelector('#q-pin2').value;
               if (!S.quick.isValidPin(p1)) return msg('PIN 必須是 6 位數字', true);

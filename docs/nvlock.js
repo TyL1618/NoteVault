@@ -2,6 +2,8 @@
  *
  * 做法同 VaultMe，但包的是「DEK（資料金鑰）」而不是主密碼：
  *   - 指紋：WebAuthn PRF 擴充。通過生物辨識才會拿到 32 byte 的 PRF 輸出，用它 AES-GCM 包 DEK；PRF 輸出本身不落地。
+ *     不支援 PRF 的裝置（很多 Android）退到「相容模式（gate）」：WebAuthn 驗證指紋只當開鎖門檻，DEK 用一把不可匯出的
+ *     裝置金鑰（IndexedDB 裡的 CryptoKey）包起來。比 PRF 弱（能在該瀏覽器執行 JS 的人不用指紋也能解），但金鑰讀不出來、帶不走。
  *   - PIN：PBKDF2(310k 次) 衍生金鑰 AES-GCM 包 DEK。連續錯 10 次就清掉快速解鎖，只能改用主密碼。
  *   - 包裝的 AAD 綁定 vault_id：密碼庫被換掉（改用雲端的、清除重來）後舊的包裝自動失效。
  *   - 包 DEK 比包主密碼好：DEK 外洩不會連帶洩漏使用者在別處可能重複使用的主密碼，改主密碼也不用重新設定快速解鎖。
@@ -27,6 +29,11 @@
     const wrap = async (k, dek, vid) => { const w = await C.aesEncrypt(k, dek, aad(vid)); return { nonce: C.b64e(w.nonce), ct: C.b64e(w.ct) }; };
     const unwrap = (k, w, vid) => C.aesDecrypt(k, C.b64d(w.nonce), C.b64d(w.ct), aad(vid));
 
+    // 相容模式的裝置金鑰（不可匯出的 CryptoKey）存在 IndexedDB；測試時可用 o.keyStore 注入
+    const keyStore = () => o.keyStore || (root.NVCloud && root.indexedDB ? (o.keyStore = root.NVCloud.idbStore('notevault-lock')) : null);
+    const gateKeyName = vid => 'gate:' + vid;
+    const dropGateKey = async vid => { const ks = keyStore(); if (ks && vid) { try { await ks.del(gateKeyName(vid)); } catch (e) { /* ignore */ } } };
+
     async function prfGet(credId, prfSalt) {
       const a = await navigator.credentials.get({ publicKey: {
         challenge: C.getRandom(32), allowCredentials: [{ type: 'public-key', id: credId }],
@@ -42,7 +49,9 @@
       status(vid) {
         const l = get();
         if (!l || l.vid !== vid) return { bio: false, pin: false, enrolled: false, optOut: false };
-        return { bio: !!l.cred, pin: !!l.pin, enrolled: !!(l.cred || l.pin), optOut: !!l.optOut };
+        const st = { bio: !!l.cred, pin: !!l.pin, enrolled: !!(l.cred || l.pin), optOut: !!l.optOut };
+        if (l.cred) st.bioMode = l.cred.mode === 'gate' ? 'gate' : 'prf';
+        return st;
       },
       async platformAuthAvailable() {
         try { return !!(root.PublicKeyCredential && await root.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); }
@@ -73,32 +82,60 @@
         }
       },
 
+      /** 設定指紋。回傳 'prf'（硬體綁定，最安全）或 'gate'（相容模式：這台不支援 PRF 時的退路，見檔案開頭說明）。 */
       async enrollBio(dek, vid, userName) {
         const cred = await navigator.credentials.create({ publicKey: {
           challenge: C.getRandom(32), rp: rp(),
-          // user.id 刻意與 VaultMe 等同網域的其他專案不同，且不建立可探索憑證，才不會蓋掉它們的指紋憑證
+          // user.id 刻意與 VaultMe 等同網域的其他專案不同（同 rpId + 同 user.id 才會互相覆蓋），所以不會蓋掉它們的指紋憑證。
+          // residentKey 必須和 VaultMe 一樣是 'preferred'：Android Chrome 只有「可探索憑證（passkey，存在 Google 密碼管理員）」
+          // 才支援 PRF；v0.3.0 寫成 'discouraged' 會走到不支援 PRF 的螢幕鎖認證器，導致「不支援 PRF」（VaultMe 同一支手機卻能用）。
           user: { id: C.enc.encode('notevault:' + vid), name: userName || 'notevault', displayName: 'NoteVault' },
           pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
-          authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged' },
+          authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'preferred' },
           timeout: 60000, attestation: 'none', extensions: { prf: {} } } });
         const ext = cred.getClientExtensionResults();
-        if (!ext.prf || !ext.prf.enabled) throw new NoPrf();
         const credId = new Uint8Array(cred.rawId), prfSalt = C.getRandom(32);
-        const k = await prfGet(credId, prfSalt);                       // 再驗證一次指紋，順便確認真的拿得到 PRF 輸出
+        let k = null;
+        if (ext.prf && ext.prf.enabled) {
+          try { k = await prfGet(credId, prfSalt); }                  // 再驗證一次指紋，順便確認真的拿得到 PRF 輸出
+          catch (e) { if (!(e instanceof NoPrf)) throw e; }           // 使用者取消 / 其他錯誤照常往外丟；只有「沒有 PRF 輸出」才退到相容模式
+        }
         const l = forVault(vid);
-        l.cred = Object.assign({ id: C.b64e(credId), salt: C.b64e(prfSalt) }, await wrap(k, dek, vid));
+        if (k) {
+          l.cred = Object.assign({ id: C.b64e(credId), salt: C.b64e(prfSalt) }, await wrap(k, dek, vid));
+          await dropGateKey(l.vid);
+          delete l.optOut; put(l);
+          return 'prf';
+        }
+        // 相容模式：不支援 PRF（很多 Android 手機 / 瀏覽器）。指紋只當「開鎖門檻」，DEK 用一把「不可匯出」的裝置金鑰包起來
+        // （存在這支手機瀏覽器的 IndexedDB，JS 只能拿來加解密、讀不出原始金鑰），做法等同 VaultMe 但更不容易被複製走。
+        const ks = keyStore(); if (!ks) throw new NoPrf();
+        const gk = await C.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+        const nonce = C.getRandom(12);
+        const ct = new Uint8Array(await C.subtle.encrypt({ name: 'AES-GCM', iv: nonce, additionalData: aad(vid) }, gk, dek));
+        await ks.set(gateKeyName(vid), gk);
+        l.cred = { id: C.b64e(credId), mode: 'gate', nonce: C.b64e(nonce), ct: C.b64e(ct) };
         delete l.optOut; put(l);
+        return 'gate';
       },
       async unlockBio(vid) {
         const l = get();
         if (!l || l.vid !== vid || !l.cred) throw new Error('沒有設定指紋');
+        if (l.cred.mode === 'gate') {
+          await navigator.credentials.get({ publicKey: {            // 通過生物辨識（userVerification: required）才繼續
+            challenge: C.getRandom(32), allowCredentials: [{ type: 'public-key', id: C.b64d(l.cred.id) }],
+            userVerification: 'required', rpId: rp().id, timeout: 60000 } });
+          const ks = keyStore(), gk = ks && await ks.get(gateKeyName(vid));
+          if (!gk) throw new Error('這支手機上的解鎖金鑰不見了（瀏覽器清除過資料？），請用主密碼解鎖後重新設定');
+          return new Uint8Array(await C.subtle.decrypt({ name: 'AES-GCM', iv: C.b64d(l.cred.nonce), additionalData: aad(vid) }, gk, C.b64d(l.cred.ct)));
+        }
         const k = await prfGet(C.b64d(l.cred.id), C.b64d(l.cred.salt));
         return unwrap(k, l.cred, vid);
       },
 
       removePin(vid) { const l = get(); if (l && l.vid === vid) { delete l.pin; l.cred || l.optOut ? put(l) : storage.removeItem(key); } },
       setOptOut(vid) { const l = forVault(vid); l.optOut = true; put(l); },
-      clear() { storage.removeItem(key); },
+      clear() { const l = get(); storage.removeItem(key); if (l && l.vid) dropGateKey(l.vid); },
     };
   }
 
