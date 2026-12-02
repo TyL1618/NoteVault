@@ -90,7 +90,7 @@ class MainWindow(QMainWindow):
         self.nb_list.itemChanged.connect(self._on_renamed)
         self.nb_list.model().rowsMoved.connect(self._on_reordered)
         left.body.addWidget(self.nb_list, 1)
-        tip = QLabel("雙擊開啟（每次執行只需輸入一次密碼）　F2 改名　拖曳排序\nCtrl / Shift + 點擊可多選，一次刪除")
+        tip = QLabel("雙擊開啟（啟動時輸入一次密碼，之後不再詢問）　F2 改名　拖曳排序\nCtrl / Shift + 點擊可多選，一次刪除")
         tip.setWordWrap(True)
         tip.setStyleSheet(f"color:{Colors.TEXT_MUTED}; font-size:12px; background:transparent;")
         left.body.addWidget(tip)
@@ -306,6 +306,17 @@ class MainWindow(QMainWindow):
         m.exec(self.nb_list.viewport().mapToGlobal(pos))
 
     # ───────── 開啟 / 鎖定 ─────────
+    def startup_unlock(self) -> bool:
+        """啟動時先問一次主密碼：設定「啟動時輸入一次」開著就跳出驗證視窗，輸入後這次執行開筆記本都不再問。
+        取消 = 維持鎖定（雙擊筆記本時才會再問）。回傳是否已解鎖。"""
+        if not (self.vault.is_setup and self._stay_unlocked()) or self.vault.unlocked:
+            return self.vault.unlocked
+        ok = self.authenticate("解鎖 NoteVault", "請輸入主密碼。輸入一次後，這次執行期間開啟筆記本不會再詢問。")
+        if ok:
+            self._show_locked_if_idle()                # 右邊的提示換成 🔓
+            self.toast("已解鎖")
+        return ok
+
     def _stay_unlocked(self) -> bool:
         """設定「解鎖一次後不再詢問」：輸入過主密碼後，到關閉程式或手動鎖定前都不再問。"""
         return bool(self.vault.get_setting("stay_unlocked"))
@@ -538,6 +549,7 @@ def main() -> int:
         return 0
     win = MainWindow(vault)
     win.show()
+    QTimer.singleShot(0, win.startup_unlock)       # 啟動就先問一次主密碼（設定「啟動時輸入一次」開啟時）
     code = app.exec()
     lock.unlock()
     return code

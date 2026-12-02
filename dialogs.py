@@ -503,7 +503,7 @@ class SettingsDialog(_Base):
         self.setWindowTitle("設定")
         self.lay.addWidget(_title("設定"))
 
-        self.stay = QCheckBox("輸入一次主密碼後，到關閉程式或按「鎖定」前不再詢問")
+        self.stay = QCheckBox("啟動程式時輸入一次主密碼，到關閉程式或按「鎖定」前不再詢問")
         self.stay.setChecked(bool(vault.get_setting("stay_unlocked")))
         self.lay.addWidget(self.stay)
         self.grace = QSpinBox()

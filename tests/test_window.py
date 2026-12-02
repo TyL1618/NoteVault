@@ -303,6 +303,45 @@ def test_stay_unlocked_asks_password_only_once(win, monkeypatch):
     assert len(calls) == 2
 
 
+def test_startup_unlock_prompts_once_at_launch_then_opens_freely(win, monkeypatch):
+    """啟動時先問一次主密碼（v0.3.1）：輸入後右邊提示變 🔓、開筆記本不再問；取消則維持鎖定，雙擊時才會再問。"""
+    del win.authenticate
+    win.vault.set_setting("stay_unlocked", True)
+    calls = _fake_auth(win, monkeypatch)
+    _make_notebooks(win, ["A", "B"])
+    win.vault.lock()
+    win._show_locked()
+    assert "🔒" in win.locked_lab.text()
+    assert win.startup_unlock() is True and len(calls) == 1 and win.vault.unlocked   # 啟動就問了一次
+    assert "🔓" in win.locked_lab.text()
+    win._open_item(win.nb_list.item(0))
+    win._open_item(win.nb_list.item(1))
+    assert len(calls) == 1                                                           # 之後開筆記本都不再問
+    assert win.startup_unlock() is True and len(calls) == 1                          # 已解鎖就不會重複問
+
+
+def test_startup_unlock_cancel_stays_locked_and_setting_off_skips(win, monkeypatch):
+    import main
+    del win.authenticate
+    _make_notebooks(win, ["A"])
+    win.vault.lock()
+
+    class CancelAuth:
+        DialogCode = main.QDialog.DialogCode
+        calls = 0
+
+        def __init__(self, *a, **k): pass
+
+        def exec(self):
+            CancelAuth.calls += 1
+            return self.DialogCode.Rejected
+    monkeypatch.setattr(main, "AuthDialog", CancelAuth)
+    win.vault.set_setting("stay_unlocked", True)
+    assert win.startup_unlock() is False and not win.vault.unlocked and CancelAuth.calls == 1   # 取消 = 維持鎖定
+    win.vault.set_setting("stay_unlocked", False)
+    assert win.startup_unlock() is False and CancelAuth.calls == 1                             # 設定關閉：啟動時不問
+
+
 def test_delete_empty_notebook_needs_no_password(win, monkeypatch):
     import main
     seen = {}
