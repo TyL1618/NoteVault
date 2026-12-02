@@ -80,7 +80,7 @@
 - 標題列目前是「做法 A」（只改色）。若要完全自繪（把按鈕放進標題列），需 frameless + 處理 `WM_NCHITTEST` 才能保留拖曳 / 貼邊分割 / 縮放，工作量大，尚未做。
 
 ## 9. 變更紀錄
-- 2026-12-02 v0.3.1：桌面版**啟動時先問一次主密碼**（`MainWindow.startup_unlock`，設定 `stay_unlocked` 開著時；輸入後右邊提示變 🔓、整次執行開筆記本不再問；取消 = 維持鎖定，雙擊時才會再問）。v0.3.0 是「第一次雙擊筆記本才問」，與使用者期望（開 exe 就先解鎖）不符。設定文字改為「啟動程式時輸入一次主密碼…」。測試：`tests/test_window.py` 新增 2 項。
+- 2026-12-02 v0.3.1：桌面版**啟動時整頁鎖定畫面**（`dialogs.LockPage`，中央 `cstack` 第 1 頁；`MainWindow.startup_unlock` 在 `show()` 之前蓋上，主畫面連一格都不會閃）。設定 `stay_unlocked` 開著（預設）時：啟動 / 按「鎖定」/ Ctrl+L 都顯示鎖定畫面，**看不到筆記本清單、沒有「取消」可繞過**，只能 解鎖 / 忘記密碼（救援碼，含清空重來）/ 離開程式；輸入一次主密碼後整次執行開筆記本不再詢問。關掉該設定則回到「雙擊筆記本才問、清單可見」。v0.3.0 曾是「雙擊才問」，後來的第一版 v0.3.1 又只是彈出視窗（取消後主畫面照樣可用），都不符期望。測試：`tests/test_window.py` 新增 3 項（鎖定畫面遮住主畫面、無法繞過、手動鎖定 / 設定關閉）。
 - 2026-12-02 v0.3.0：**不用每次輸入密碼 + PWA 全螢幕 + PWA 指紋 / PIN 解鎖**。桌面版新增設定 `stay_unlocked`（預設開，輸入一次主密碼後直到關閉 / 鎖定都不再問）；PWA `manifest.json` 改 `display: fullscreen`（`display_override` fullscreen → standalone → minimal-ui，同 VaultMe）；PWA 新增 `nvlock.js`：開啟 App 先用指紋（WebAuthn PRF）或 6 位數備援 PIN 解鎖，詳見 §10.7。`sw.js` CACHE → `nv-v2`。
 - 2026-11-30 v0.2.0：**雲端同步 + PWA**。桌面版新增雲端同步（設定 → 雲端同步 / 狀態列；新電腦可「從雲端還原」）；新增手機 / 電腦網頁版 `docs/`；新增無狀態合併（`cloudmerge.py` ↔ `nvmerge.js`）；`vault.json` 與筆記本內容多了向下相容的同步欄位；Python 與 JS 共用測試資料。詳見 §10。
 - 2026-11-30 v0.1.3：筆記本清單可多選（Ctrl / Shift）一次刪除；刪除驗證一次後 3 分鐘內免再輸入；修正按「刪除」按鈕會讓選取高亮消失；確認框改中文按鈕（`dialogs.confirm`）。

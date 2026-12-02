@@ -303,44 +303,58 @@ def test_stay_unlocked_asks_password_only_once(win, monkeypatch):
     assert len(calls) == 2
 
 
-def test_startup_unlock_prompts_once_at_launch_then_opens_freely(win, monkeypatch):
-    """啟動時先問一次主密碼（v0.3.1）：輸入後右邊提示變 🔓、開筆記本不再問；取消則維持鎖定，雙擊時才會再問。"""
+def test_startup_lockscreen_hides_main_until_unlocked(win, monkeypatch):
+    """啟動 / 鎖定時整頁鎖定畫面蓋住筆記本清單（不是彈出視窗）；錯密碼停在鎖定畫面；輸入對才進主畫面，之後開筆記本不再問。"""
     del win.authenticate
     win.vault.set_setting("stay_unlocked", True)
     calls = _fake_auth(win, monkeypatch)
     _make_notebooks(win, ["A", "B"])
     win.vault.lock()
     win._show_locked()
-    assert "🔒" in win.locked_lab.text()
-    assert win.startup_unlock() is True and len(calls) == 1 and win.vault.unlocked   # 啟動就問了一次
+    assert win.startup_unlock() is False
+    assert win.cstack.currentIndex() == 1                         # 鎖定畫面蓋住主畫面
+    win.lockpage.pw.setText("wrong-pass-1")
+    win.lockpage._submit()
+    assert "密碼錯誤" in win.lockpage.err.text() and not win.vault.unlocked and win.cstack.currentIndex() == 1
+    win.lockpage.pw.setText("pass-1234")
+    win.lockpage._submit()
+    assert win.vault.unlocked and win.cstack.currentIndex() == 0  # 解鎖才看得到主畫面
     assert "🔓" in win.locked_lab.text()
     win._open_item(win.nb_list.item(0))
     win._open_item(win.nb_list.item(1))
-    assert len(calls) == 1                                                           # 之後開筆記本都不再問
-    assert win.startup_unlock() is True and len(calls) == 1                          # 已解鎖就不會重複問
+    assert calls == []                                            # 之後開筆記本不再跳密碼視窗
+    assert win.startup_unlock() is True and win.cstack.currentIndex() == 0
 
 
-def test_startup_unlock_cancel_stays_locked_and_setting_off_skips(win, monkeypatch):
-    import main
-    del win.authenticate
-    _make_notebooks(win, ["A"])
-    win.vault.lock()
-
-    class CancelAuth:
-        DialogCode = main.QDialog.DialogCode
-        calls = 0
-
-        def __init__(self, *a, **k): pass
-
-        def exec(self):
-            CancelAuth.calls += 1
-            return self.DialogCode.Rejected
-    monkeypatch.setattr(main, "AuthDialog", CancelAuth)
+def test_lockpage_cannot_be_bypassed(win):
+    """鎖定畫面上沒有「取消」，只有 解鎖 / 忘記密碼 / 離開程式；空密碼不會解鎖。"""
+    from PyQt6.QtWidgets import QPushButton
+    texts = {b.text() for b in win.lockpage.findChildren(QPushButton)}
+    assert "取消" not in texts and {"解鎖", "離開程式"} <= texts
     win.vault.set_setting("stay_unlocked", True)
-    assert win.startup_unlock() is False and not win.vault.unlocked and CancelAuth.calls == 1   # 取消 = 維持鎖定
-    win.vault.set_setting("stay_unlocked", False)
-    assert win.startup_unlock() is False and CancelAuth.calls == 1                             # 設定關閉：啟動時不問
+    win.vault.lock()
+    win.startup_unlock()
+    win.lockpage.pw.setText("")
+    win.lockpage._submit()
+    assert not win.vault.unlocked and win.cstack.currentIndex() == 1
+    closed = []
+    win.lockpage.quitRequested.connect(lambda: closed.append(1))
+    win.lockpage.quitRequested.emit()
+    assert closed
 
+
+def test_manual_lock_shows_lockscreen_and_setting_off_does_not(win):
+    win.vault.set_setting("stay_unlocked", True)
+    win.vault.unlock("pass-1234")
+    win.lock_all()
+    assert win.cstack.currentIndex() == 1 and not win.vault.unlocked      # Ctrl+L / 鎖定 → 整頁鎖定畫面
+    win.lockpage.pw.setText("pass-1234")
+    win.lockpage._submit()
+    assert win.cstack.currentIndex() == 0
+    win.vault.set_setting("stay_unlocked", False)                          # 關掉「啟動時輸入一次」：回到雙擊才問、清單可見
+    win.lock_all()
+    assert win.cstack.currentIndex() == 0
+    assert win.startup_unlock() is False and win.cstack.currentIndex() == 0
 
 def test_delete_empty_notebook_needs_no_password(win, monkeypatch):
     import main

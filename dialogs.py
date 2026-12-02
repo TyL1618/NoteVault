@@ -5,13 +5,14 @@ import shutil
 import time
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QUrl
-from PyQt6.QtGui import QDesktopServices, QGuiApplication, QPixmap
+from PyQt6.QtCore import Qt, QUrl, pyqtSignal
+from PyQt6.QtGui import QDesktopServices, QGuiApplication, QIcon, QPixmap
 from PyQt6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
                              QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget)
 
 import urltools
 import widgets
+from app_paths import resource_path
 from theme import Colors, Fonts
 from vault import MIN_PASSWORD_LEN, BadRecoveryKey, Vault, VaultError, WrongPassword
 
@@ -248,6 +249,97 @@ class AuthDialog(_Base):
             self.accept()          # 用救援碼重設後 vault 已解鎖
         elif not self.vault.is_setup:
             self.reject()          # 清空重來後沒有 vault 了
+
+
+class LockPage(QWidget):
+    """整個主畫面的「鎖定畫面」：解鎖前蓋住筆記本清單與內容（不是彈出視窗，沒有「取消」可以繞過）。
+    只能：輸入主密碼解鎖、用救援碼重設、離開程式。"""
+    unlocked = pyqtSignal()
+    quitRequested = pyqtSignal()
+    wiped = pyqtSignal()           # 在「忘記密碼」裡選了清空重來 → 沒有密碼庫了
+
+    def __init__(self, vault: Vault, parent=None):
+        super().__init__(parent)
+        self.vault = vault
+        self.setObjectName("lockpage")
+        self.setStyleSheet(f"#lockpage {{ background-color: {Colors.BG_BASE}; }}")
+        outer = QVBoxLayout(self)
+        outer.addStretch(2)
+        box = QVBoxLayout()
+        box.setSpacing(12)
+        row_c = QHBoxLayout()
+        row_c.addStretch()
+        inner = QWidget()
+        inner.setFixedWidth(380)
+        inner.setLayout(box)
+        row_c.addWidget(inner)
+        row_c.addStretch()
+        outer.addLayout(row_c)
+        outer.addStretch(3)
+
+        logo = QLabel()
+        logo.setPixmap(QIcon(str(resource_path("icon.ico"))).pixmap(84, 84))
+        logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        logo.setStyleSheet("background:transparent;")
+        box.addWidget(logo)
+        title = QLabel("NoteVault 已鎖定")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        title.setStyleSheet("font-size:22px; font-weight:bold; background:transparent;")
+        box.addWidget(title)
+        hint = _hint("輸入主密碼解鎖。解鎖前看不到任何筆記本。", Colors.TEXT_MUTED)
+        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        box.addWidget(hint)
+        self.pw = PasswordEdit("主密碼")
+        box.addWidget(self.pw)
+        self.err = QLabel("")
+        self.err.setWordWrap(True)
+        self.err.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.err.setStyleSheet(f"color:{Colors.DANGER}; font-size:13px; background:transparent;")
+        box.addWidget(self.err)
+        self.go = _btn("解鎖", "primary")
+        self.go.setDefault(True)
+        self.go.clicked.connect(self._submit)
+        box.addWidget(self.go)
+        row = QHBoxLayout()
+        forgot = _btn("忘記密碼？", "link")
+        forgot.clicked.connect(self._forgot)
+        quit_ = _btn("離開程式", "ghost")
+        quit_.clicked.connect(self.quitRequested)
+        row.addWidget(forgot)
+        row.addStretch()
+        row.addWidget(quit_)
+        box.addLayout(row)
+        self.pw.returnPressed.connect(self._submit)
+
+    def reset(self):
+        self.pw.setText("")
+        self.err.setText("")
+        self.go.setEnabled(True)
+        self.go.setText("解鎖")
+        self.pw.setFocus()
+
+    def _submit(self):
+        if not self.pw.text():
+            return
+        self.go.setEnabled(False)
+        self.go.setText("驗證中…")
+        QGuiApplication.processEvents()
+        try:
+            self.vault.unlock(self.pw.text())
+        except WrongPassword:
+            self.reset()
+            self.err.setText("密碼錯誤")
+            return
+        self.pw.setText("")
+        self.unlocked.emit()
+
+    def _forgot(self):
+        dlg = ForgotDialog(self.vault, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted and self.vault.unlocked:
+            self.pw.setText("")
+            self.unlocked.emit()                 # 用救援碼重設後 vault 已解鎖
+        elif not self.vault.is_setup:
+            self.wiped.emit()
 
 
 class ForgotDialog(_Base):

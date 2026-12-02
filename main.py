@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (QAbstractButton, QApplication, QDialog, QFrame, QHB
 
 from app_paths import resource_path, user_data_dir, vault_dir
 from cloudui import STATUS_COLOR, STATUS_TEXT, CloudController, CloudDialog, first_launch_choice, resolve_mismatch
-from dialogs import AuthDialog, SettingsDialog, SetupDialog, confirm
+from dialogs import AuthDialog, LockPage, SettingsDialog, SetupDialog, confirm
 from fx import Panel
 from notebook_view import NotebookView
 from settings import load_settings, migrate_legacy_config, save_settings
@@ -46,8 +46,16 @@ class MainWindow(QMainWindow):
         self._delete_ok_until = 0.0     # 刪除驗證的有效期限（連續刪很多本時不用每次輸入密碼）
         self._open_id: str | None = None
 
+        # 中央是兩頁：0 = 主畫面（筆記本清單 + 內容）、1 = 鎖定畫面（解鎖前蓋住主畫面，不是彈出視窗，沒有「取消」可繞過）
+        self.cstack = QStackedWidget()
         root = QWidget()
-        self.setCentralWidget(root)
+        self.cstack.addWidget(root)
+        self.lockpage = LockPage(vault)
+        self.lockpage.unlocked.connect(self._on_lockpage_unlocked)
+        self.lockpage.quitRequested.connect(self.close)
+        self.lockpage.wiped.connect(self._on_lockpage_wiped)
+        self.cstack.addWidget(self.lockpage)
+        self.setCentralWidget(self.cstack)
         lay = QHBoxLayout(root)
         lay.setContentsMargins(14, 14, 14, 10)
         lay.setSpacing(14)
@@ -306,16 +314,34 @@ class MainWindow(QMainWindow):
         m.exec(self.nb_list.viewport().mapToGlobal(pos))
 
     # ───────── 開啟 / 鎖定 ─────────
+    def _lockscreen_enabled(self) -> bool:
+        """設定「啟動程式時輸入一次主密碼」開著時，鎖定狀態一律顯示整頁鎖定畫面（看不到筆記本清單，也沒有取消可繞過）。"""
+        return self.vault.is_setup and self._stay_unlocked()
+
+    def show_lockscreen(self):
+        self.cstack.setCurrentIndex(1)
+        self.lockpage.reset()
+
     def startup_unlock(self) -> bool:
-        """啟動時先問一次主密碼：設定「啟動時輸入一次」開著就跳出驗證視窗，輸入後這次執行開筆記本都不再問。
-        取消 = 維持鎖定（雙擊筆記本時才會再問）。回傳是否已解鎖。"""
-        if not (self.vault.is_setup and self._stay_unlocked()) or self.vault.unlocked:
-            return self.vault.unlocked
-        ok = self.authenticate("解鎖 NoteVault", "請輸入主密碼。輸入一次後，這次執行期間開啟筆記本不會再詢問。")
-        if ok:
-            self._show_locked_if_idle()                # 右邊的提示換成 🔓
-            self.toast("已解鎖")
-        return ok
+        """啟動時：要解鎖才能看到任何東西 —— 蓋上鎖定畫面（在 show() 之前呼叫，所以主畫面連一格都不會閃出來）。
+        回傳目前是否已解鎖。"""
+        if self._lockscreen_enabled() and not self.vault.unlocked:
+            self.show_lockscreen()
+        return self.vault.unlocked
+
+    def _on_lockpage_unlocked(self):
+        self._last_auth = time.time()
+        self.cstack.setCurrentIndex(0)
+        self.nb_list.setFocus()
+        self._show_locked_if_idle()                    # 右邊的提示換成 🔓
+        self.toast("已解鎖")
+        if self.cloud.status == "needunlock":          # 先前卡在「要金鑰才能合併」的筆記本，現在可以合併了
+            self.cloud.request_sync(300)
+
+    def _on_lockpage_wiped(self):
+        """在鎖定畫面的「忘記密碼」裡選了清空重來：回到第一次設定流程。"""
+        self.cstack.setCurrentIndex(0)
+        self.restart_setup()
 
     def _stay_unlocked(self) -> bool:
         """設定「解鎖一次後不再詢問」：輸入過主密碼後，到關閉程式或手動鎖定前都不再問。"""
@@ -368,6 +394,8 @@ class MainWindow(QMainWindow):
         self._delete_ok_until = 0.0
         self._refresh_open_marks()
         self._show_locked()
+        if self._lockscreen_enabled():
+            self.show_lockscreen()                     # 鎖定 = 整頁鎖定畫面，看不到筆記本清單
         self.toast("已鎖定")
 
     # ───────── 刪除（可多選；驗證一次後 3 分鐘內連續刪除免再輸入）─────────
@@ -548,8 +576,8 @@ def main() -> int:
     if not vault.is_setup and not first_launch_choice(vault, vault_dir(), lambda: run_first_time_setup(vault)):
         return 0
     win = MainWindow(vault)
+    win.startup_unlock()                           # 在 show() 之前先蓋上鎖定畫面：解鎖前主畫面連一格都不會閃出來
     win.show()
-    QTimer.singleShot(0, win.startup_unlock)       # 啟動就先問一次主密碼（設定「啟動時輸入一次」開啟時）
     code = app.exec()
     lock.unlock()
     return code
