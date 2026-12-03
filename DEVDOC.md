@@ -6,7 +6,7 @@
 ## 1. 專案概觀
 使用者家裡電腦有一個幾百 GB 的大資料夾，各層子資料夾裡各放了一份 Windows 記事本（網址、網站帳密、相關筆記），要找資訊得一層層翻。NoteVault 把這些集中：
 
-- 左側**筆記本清單**（名稱明文、可改名、可拖曳排序）→ 雙擊要輸入主密碼 → 右側顯示該筆記本。
+- 左側**筆記本清單**（名稱明文、可改名、可拖曳排序）→ 點一下要輸入主密碼（v0.3.5 起點一下就開，不用雙擊）→ 右側顯示該筆記本。
 - 筆記本內容：**網址清單**（網址 + 備註，選填帳號 / 密碼）、**預覽面板**（縮圖 / 標題 / 描述）、**筆記**（純文字）。
 - 技術：PyQt6 + `cryptography`（AES-GCM）+ 標準庫 `hashlib.scrypt` / `urllib` / `html.parser`。介面風格同 TOEIC（霓虹深色玻璃卡片，`theme.py` / `fx.py`）。
 
@@ -66,7 +66,7 @@
 
 ## 8. 踩雷與刻意不做的事
 - bat 陷阱：`REM` 只寫 ASCII；巢狀 `if/else` 不放中文 `echo`；開頭 `chcp 65001`。在這個環境跑 bat 要寫 `.\xxx.bat`。
-- **雙擊 vs 多選**：一般雙擊的第一下會把多選收成單選，所以「多選複製」靠按鈕 / Ctrl+C / 右鍵；Ctrl+雙擊（已多選時）會複製全部選取。
+- **雙擊 vs 多選**（網址清單）：雙擊 = 開啟網站；一般點擊會把多選收成單選，所以「多選複製」靠按鈕 / Ctrl+C / 右鍵。
 - `QListWidget` 預設雙擊會進入編輯，筆記本清單已關掉（`NoEditTriggers`），改名走 F2 / 右鍵 / 按鈕（`editItem`）。
 - 網址儲存使用者輸入的原樣（可能沒有 `https://`）；開啟 / 抓預覽 / 排序時才 `full_url()` 補 scheme；只允許開 http/https。
 - 預覽「縮圖」只抓 `og:image` / favicon，沒有真正的網頁截圖（需要內嵌 QtWebEngine，exe 會多 150 MB+，暫不做）。
@@ -81,6 +81,8 @@
 - 標題列目前是「做法 A」（只改色）。若要完全自繪（把按鈕放進標題列），需 frameless + 處理 `WM_NCHITTEST` 才能保留拖曳 / 貼邊分割 / 縮放，工作量大，尚未做。
 
 ## 9. 變更紀錄
+- 2026-12-03 v0.3.5：**操作手感調整**。(1) 筆記本清單改成**點一下就開啟**（不用雙擊）：連選取框也拿掉，平常只畫「開啟中」的粉紅框；Ctrl / Shift + 點擊仍是多選（為了一次刪除），這時才畫青色選取高亮（清單的 `multi` 屬性，`NotebookDelegate` 讀它），點一下或點別處就離開多選；方向鍵移動的目前列用淡淡的 hover 樣式表示，Enter 仍可開啟（`itemActivated`）。(2) 網址清單**雙擊 = 用預設瀏覽器開啟網址**（原本是複製；複製改用右鍵 / 「複製」按鈕 / Ctrl+C）。(3) 網址右鍵新增**「無痕開啟網站」**：`notevault/browser.py` 從登錄檔（https 的 UserChoice → ProgId → 開啟指令）找預設瀏覽器，依 exe 檔名決定無痕參數（Chrome / Brave / Vivaldi `--incognito`、Edge `--inprivate`、Firefox `-private-window`、Opera `--private`）；預設瀏覽器不支援或找不到時，退而求其次用有裝的 Edge / Chrome / Firefox / Brave 並在提示列說明。網址以引數陣列傳給瀏覽器（不經 shell），且只接受 http / https，不會被塞入額外參數。測試：`tests/test_browser.py`（假登錄檔與假啟動器，不會真的開瀏覽器）、`tests/test_window.py`。
+- 2026-12-03 v0.3.4：**切換帳號（桌面版 + PWA，含註冊）**。每個雲端帳號各有一份獨立的本機密碼庫（各自的主密碼、各自的雲端資料），可隨時切換來看不同帳號的筆記本；帳號之間完全分開，不會互相覆蓋，也不會觸發「雲端是不同密碼庫」。(1) **桌面版**：`notevault/profiles.py`（`ProfileRegistry`，不依賴 Qt）。「預設」那份就是原本的 `%AppData%\NoteVault\`（升級後原有資料不用搬）；之後新增的帳號放 `%AppData%\NoteVault\accounts\<電子郵件>\`（各自的 `vault.json`、`nb_*.dat`、`cloud.json`、`app.lock`）；`profiles.json` 記目前用哪一份與有哪些帳號。`app.main()` 改成迴圈：`MainWindow.switch_account()` 設 `switch_request` 並 close()（走原本的 closeEvent：送出未上傳修改、鎖定），迴圈改開另一個帳號的資料夾，不用重新啟動程式。狀態列左下新增「👤 帳號」按鈕（視窗標題也會顯示目前帳號）→ `cloudui.AccountDialog`：列出帳號、切換、「＋ 新增帳號（登入／註冊）」（沿用 `CloudLoginDialog` 的註冊模式；先在暫存資料夾登入，成功才由 `ProfileRegistry.adopt` 搬進帳號資料夾；同一個電子郵件不會重複建立）、移除本機資料（只刪 `accounts\<id>`，預設與使用中的不能移除）。新帳號沒有密碼庫時走既有的 `first_launch_choice`（建立新的 / 從雲端還原），已登入就不用再輸入一次密碼；在新帳號的歡迎畫面按「離開」會退回預設帳號而不是結束程式。(2) **PWA**：`docs/nvprofiles.js`（純邏輯，Node 可測）定義每個帳號的儲存名稱：預設沿用舊名稱，其他帳號加 `.p.<id>` 後綴（IndexedDB `notevault` / `notevault-lock`、localStorage `notevault.sync` / `notevault.lock`、Supabase 登入 `notevault.auth`）；切換 = 改註冊表的 active 後 `location.reload()`。標題列新增 👤 按鈕、歡迎畫面與設定的雲端區塊也有入口；「新增帳號」可登入或註冊（用該帳號自己的儲存名稱建立暫時的 supabase client，所以登入狀態切過去就在）；全新、什麼都沒有的預設帳號登入 / 註冊會直接用預設那份，不另外開。測試：`tests/test_profiles.py`、`tests/js/profiles.test.js`；`conftest.py` 加了安全網，測試連到真實 `*.supabase.co` 會直接失敗（測試只准連本機假的 Supabase）。⚠ 註冊能不能用取決於 Supabase 後台的「Allow new users to sign up」（目前專案是開的，且開著 Confirm email：註冊後要先點信箱連結；連結預設導向 Site URL＝localhost 會顯示連線錯誤，但帳號其實已驗證，回 App 登入即可）。
 - 2026-12-03 v0.3.3：**左欄底部「＋ 新增 / 改名 / 刪除」在最小視窗（左欄 210px）會被吃字**：三顆按鈕改 `padding: 7px 5px`（預設 16px），`tests/test_responsive.py::test_left_panel_buttons_text_is_not_clipped` 用真正的 QSS 守著。**桌面版登入對話框加「註冊新帳號」**（`CloudLoginDialog` 右下角切換，註冊模式多一欄確認密碼；`cloudsync.SupabaseClient.sign_up` 呼叫 `/auth/v1/signup`）。用途：家裡 / 手機用個人帳號、公司電腦用另一個獨立帳號（雲端資料表靠 `auth.uid()` 隔離，帳號之間互看不到）。三種結果：專案沒要求驗證信箱 → 註冊後直接登入；要求驗證 → 拋 `ConfirmNeeded`，提示去信箱點連結再回來登入（重複註冊時 Supabase 會回沒有 `identities` 的假使用者，已當成「已註冊」處理）；專案關閉公開註冊 → 拋 `SignupClosed`，介面說明要去 Supabase 後台暫時開啟「Allow new users to sign up」或直接 Users → Add user。**⚠ 與下面 §10 的「關閉公開註冊」取捨：預設仍是關閉，註冊功能只在你暫時開啟後才會成功；註冊完請關回去**（同專案還有 WealthMatrix / VaultMe / WorkPulse，開著等於任何人拿公開金鑰都能建帳號）。「從雲端還原」的登入框不提供註冊。測試：`tests/test_cloudui_register.py`、`tests/test_cloudsync.py` 的 sign_up 三組。PWA 尚未加註冊。 **同版另外整理專案結構：根目錄 15 個 .py 全進 `notevault/` 套件（`main.py` 的主視窗搬到 `notevault/app.py`，根目錄 `main.py` 變成薄進入點；`version.py` 留在根目錄供 bat 讀取；`app_paths._ROOT` 改為套件的上一層）。**
 - 2026-12-02 v0.3.2：**桌面版自適應版面（RWD）**。(1) 縮圖區 `ThumbLabel` 不再固定 180px 高，改成高度跟寬度走（16:9，夾在 96~240px），圖片等比縮放、水平垂直置中、絕不裁切（`fit_rect`；小圖最多放大 2 倍）；沒圖時的字母圓章也依區域縮放。(2) 預覽面板的文字改用 `AutoText`（唯讀 QTextEdit，`WrapAtWordBoundaryOrAnywhere`，高度依寬度計算、最小寬度≈0），長網址會斷行、不再把面板撐寬而被切掉；內容區關掉水平捲軸，一律縮到面板寬度。(3) 六顆操作按鈕改 `ResponsiveButtons`：依面板寬度排成 6 / 3 / 2 / 1 欄（只挑能排滿每一排的約數），並**固定在預覽面板底部、不跟著內容捲動**，永遠完整可見。(4) `NotebookView`：寬度 < 760 改上下分割（清單在上、預覽在下），< 640 工具列按鈕改短字。(5) `MainWindow`：最小視窗 980x560 → 760x520，左邊清單寬度 ≈ 視窗 23%（210~320）；窄視窗工具列按鈕改短字，確保最小視窗下不重疊。另修：`LockPage._submit` 不再呼叫 `processEvents()`（會連帶處理別的事件、重入，曾讓整套測試卡死），改成只重畫按鈕。測試：`tests/test_responsive.py`（縮圖置中不裁切 36 組、長網址斷行、六種寬度下按鈕 / 內容不溢出、分割方向切換、掃過所有視窗寬度不會來回抖動、760~1920 寬度下工具列與按鈕不重疊）。
 - 2026-12-02 v0.3.1：桌面版**啟動時整頁鎖定畫面**（`dialogs.LockPage`，中央 `cstack` 第 1 頁；`MainWindow.startup_unlock` 在 `show()` 之前蓋上，主畫面連一格都不會閃）。設定 `stay_unlocked` 開著（預設）時：啟動 / 按「鎖定」/ Ctrl+L 都顯示鎖定畫面，**看不到筆記本清單、沒有「取消」可繞過**，只能 解鎖 / 忘記密碼（救援碼，含清空重來）/ 離開程式；輸入一次主密碼後整次執行開筆記本不再詢問。關掉該設定則回到「雙擊筆記本才問、清單可見」。v0.3.0 曾是「雙擊才問」，後來的第一版 v0.3.1 又只是彈出視窗（取消後主畫面照樣可用），都不符期望。測試：`tests/test_window.py` 新增 3 項（鎖定畫面遮住主畫面、無法繞過、手動鎖定 / 設定關閉）。
@@ -107,6 +109,8 @@
 |---|---|
 | `notevault/cloudmerge.py` ↔ `docs/nvmerge.js` | **無狀態合併**（純函式，兩份行為必須完全一致）：`stamp_notebook`（蓋時間戳）/ `merge_notebook` / `merge_index` |
 | `notevault/cloudsync.py` ↔ `docs/nvsync.js` | 同步引擎（同一個演算法）：Python 用 `urllib` 直接呼叫 Supabase REST/Auth（零新套件）；JS 用注入的 transport |
+| `notevault/browser.py` | 開啟網址：預設瀏覽器偵測（登錄檔）、無痕視窗（各瀏覽器的參數與備案）、網址安全檢查；不依賴 Qt |
+| `notevault/profiles.py` ↔ `docs/nvprofiles.js` | **多帳號**：每個雲端帳號各一份獨立的本機密碼庫；預設那份沿用舊路徑 / 舊儲存名稱，其他帳號放 `accounts\<電子郵件>\`（桌面）/ 加 `.p.<id>` 後綴（PWA）。桌面版 `ProfileRegistry`、PWA `createRegistry`，兩邊 slugify 規則一致 |
 | `notevault/cloudui.py` | 桌面版：背景同步控制器（防抖 1.5 秒、每 5 分鐘、背景執行緒）、登入 / 狀態對話框、衝突選擇、新電腦「從雲端還原」 |
 | `notevault/vault.py` ↔ `docs/nvvault.js` | 加密儲存層；Python 版新增同步用低階介面（`sync_index` / `apply_index` / `adopt_index` / `read_blob` / `write_blob` / `merge_remote_blob`），所有公開方法用 `RLock`（同步在背景執行緒） |
 | `docs/nvcrypto.js` `nvurl.js` `nvcloud.js` `app.js` `app.css` `index.html` `sw.js` `manifest.json` | PWA：加密原語 / 網址排序（同 `urltools.py`）/ Supabase 傳輸 + IndexedDB / 介面 / 離線快取 |

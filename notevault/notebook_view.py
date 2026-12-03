@@ -3,14 +3,13 @@ from __future__ import annotations
 
 import time
 import uuid
-import webbrowser
 
 from PyQt6.QtCore import QThreadPool, QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import QGuiApplication, QKeySequence, QPixmap, QShortcut
 from PyQt6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit,
                              QSplitter, QStackedWidget, QVBoxLayout, QWidget)
 
-from notevault import urltools
+from notevault import browser, urltools
 from notevault.dialogs import BulkDialog, EntryDialog, confirm
 from notevault.fx import Panel
 from notevault.theme import Colors
@@ -432,14 +431,10 @@ class NotebookView(Panel):
             self.toast.emit(f"已複製網址：{e['url']}")
 
     def _on_double_click(self, item):
-        """雙擊複製網址；已經多選（例如 Ctrl+雙擊）就一次複製全部選取的。"""
-        sel = self.list.selected_entries()
+        """雙擊 = 用預設瀏覽器開啟這個網址（複製請用右鍵 / 「複製」按鈕 / Ctrl+C）。"""
         e = self.list.entry_of(item)
-        if len(sel) > 1 and any(s["id"] == e["id"] for s in sel):
-            self._copy_selected_urls()
-        else:
-            self._clip(e["url"])
-            self.toast.emit(f"已複製網址：{e['url']}")
+        if e:
+            self._open_entry(e)
 
     def _copy_field(self, key: str, secret: bool = False):
         e = self._current_entry()
@@ -457,14 +452,18 @@ class NotebookView(Panel):
                     QGuiApplication.clipboard().clear()
             QTimer.singleShot(CLIPBOARD_CLEAR_SECONDS * 1000, wipe)
 
-    def _open_current(self):
+    def _open_current(self, private: bool = False):
         e = self._current_entry()
-        if not e:
-            return
+        if e:
+            self._open_entry(e, private)
+
+    def _open_entry(self, e: dict, private: bool = False):
+        """開啟網址：private=True 用無痕視窗（瀏覽器種類見 browser.py）。結果用提示列告訴使用者。"""
         if not urltools.is_http(e["url"]):
             self.toast.emit("只能開啟 http / https 網址")
             return
-        webbrowser.open(urltools.full_url(e["url"]))
+        ok, msg = browser.open_url(urltools.full_url(e["url"]), private)
+        self.toast.emit(msg)
 
     def _context_menu(self, pos):
         item = self.list.itemAt(pos)
@@ -482,6 +481,7 @@ class NotebookView(Panel):
         else:
             e = sel[0]
             m.addAction("開啟網站", self._open_current)
+            m.addAction("無痕開啟網站", lambda: self._open_current(True))
             m.addAction("複製網址", self._copy_current_url)
             if e.get("memo"):
                 m.addAction("複製網址＋備註", lambda: (self._clip(f"{e['url']}  {e['memo']}"),

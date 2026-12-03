@@ -1,6 +1,6 @@
 """NoteVault 資料夾筆記本 -- 進入點與主視窗（PyQt6）。
 
-左邊是筆記本清單（名稱可隨時改），雙擊要輸入主密碼才能打開；右邊是該筆記本的網址清單 + 預覽 + 筆記。
+左邊是筆記本清單（名稱可隨時改），點一下就打開（要輸入主密碼）；右邊是該筆記本的網址清單 + 預覽 + 筆記。
 
 圖示三處都要生效（全域 CLAUDE.md 規範）：
   1. exe 檔案本身  -> NoteVault.spec 的 EXE(icon='icon.ico')
@@ -11,6 +11,7 @@ import base64
 import sys
 import time
 import traceback
+from pathlib import Path
 
 from PyQt6.QtCore import QByteArray, QEvent, QLockFile, Qt, QTimer
 from PyQt6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
@@ -18,10 +19,12 @@ from PyQt6.QtWidgets import (QAbstractButton, QApplication, QDialog, QFrame, QHB
                              QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton, QStackedWidget, QWidget)
 
 from notevault.app_paths import resource_path, user_data_dir, vault_dir
-from notevault.cloudui import STATUS_COLOR, STATUS_TEXT, CloudController, CloudDialog, first_launch_choice, resolve_mismatch
+from notevault.cloudui import (STATUS_COLOR, STATUS_TEXT, AccountDialog, CloudController, CloudDialog, first_launch_choice,
+                               resolve_mismatch)
 from notevault.dialogs import AuthDialog, LockPage, SettingsDialog, SetupDialog, confirm
 from notevault.fx import Panel
 from notevault.notebook_view import NotebookView
+from notevault.profiles import DEFAULT_ID, ProfileRegistry
 from notevault.settings import load_settings, migrate_legacy_config, save_settings
 from notevault.theme import Colors, stylesheet
 from notevault.vault import NOTEBOOK_PALETTE, Vault, VaultError, notebook_color
@@ -34,9 +37,11 @@ DELETE_GRACE_SECONDS = 180      # 刪除前驗證一次後，這段時間內連�
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, vault: Vault):
+    def __init__(self, vault: Vault, registry: ProfileRegistry | None = None):
         super().__init__()
         self.vault = vault
+        self.registry = registry or ProfileRegistry(Path(vault.dir))      # 沒給（測試）就用密碼庫自己的資料夾，不會動到真實的 %AppData%
+        self.switch_request: str | None = None                            # 要切換到的帳號 id；main() 的迴圈看到就重建視窗
         self.setWindowTitle(f"{APP_TITLE} v{APP_VERSION}")
         self.setWindowIcon(QIcon(str(resource_path("icon.ico"))))
         self.resize(1280, 760)
@@ -95,11 +100,12 @@ class MainWindow(QMainWindow):
         self.nb_list.setDefaultDropAction(Qt.DropAction.MoveAction)
         self.nb_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.nb_list.customContextMenuRequested.connect(self._nb_menu)
-        self.nb_list.itemActivated.connect(self._open_item)        # 雙擊 / Enter
+        self.nb_list.itemActivated.connect(self._open_item)        # Enter（點一下已經會開啟）
+        self.nb_list.itemClicked.connect(self._on_nb_clicked)       # 點一下 = 開啟；Ctrl / Shift + 點擊 = 多選（不開啟）
         self.nb_list.itemChanged.connect(self._on_renamed)
         self.nb_list.model().rowsMoved.connect(self._on_reordered)
         left.body.addWidget(self.nb_list, 1)
-        tip = QLabel("雙擊開啟（啟動時輸入一次密碼，之後不再詢問）　F2 改名　拖曳排序\nCtrl / Shift + 點擊可多選，一次刪除")
+        tip = QLabel("點一下開啟（啟動時輸入一次密碼，之後不再詢問）　F2 改名　拖曳排序\nCtrl / Shift + 點擊可多選，一次刪除")
         tip.setWordWrap(True)
         tip.setStyleSheet(f"color:{Colors.TEXT_MUTED}; font-size:12px; background:transparent;")
         left.body.addWidget(tip)
@@ -149,6 +155,11 @@ class MainWindow(QMainWindow):
         self.cloud_btn.setFlat(True)
         self.cloud_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.cloud_btn.clicked.connect(self.open_cloud)
+        self.acct_btn = QPushButton()
+        self.acct_btn.setFlat(True)
+        self.acct_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.acct_btn.clicked.connect(self.open_accounts)
+        self.status.addPermanentWidget(self.acct_btn)
         self.status.addPermanentWidget(self.cloud_btn)
         self.cloud.synced.connect(self._on_synced)
         self._on_synced(self.cloud.status, self.cloud.text, set())
@@ -181,12 +192,14 @@ class MainWindow(QMainWindow):
                 if it is None:
                     if plain:
                         lst.clearSelection()
+                        self._set_multi(False)
                 elif not it.isSelected() and plain:
                     # Qt 的特例：目前項目被取消選取後，再點它自己不會重新選取，這裡明確選回來
                     lst.setCurrentItem(it)
             elif obj is not lst and not lst.isAncestorOf(obj) and not isinstance(obj, QAbstractButton):
                 # 按鈕（改名 / 刪除 / 設定…）是在「操作清單」，不算點到別處，否則刪除時選取會跳掉
                 lst.clearSelection()
+                self._set_multi(False)
         return super().eventFilter(obj, ev)
 
     # ───────── 小工具 ─────────
@@ -206,9 +219,9 @@ class MainWindow(QMainWindow):
         if not n:
             self.locked_lab.setText("還沒有任何筆記本\n\n按左下角「＋ 新增」建立第一本")
         elif self.vault.unlocked:
-            self.locked_lab.setText("🔓\n\n雙擊左邊的筆記本打開")
+            self.locked_lab.setText("🔓\n\n點一下左邊的筆記本打開")
         else:
-            self.locked_lab.setText("🔒\n\n雙擊左邊的筆記本，輸入密碼後打開")
+            self.locked_lab.setText("🔒\n\n點一下左邊的筆記本，輸入密碼後打開")
         self.stack.setCurrentIndex(0)
 
     # ───────── 筆記本清單 ─────────
@@ -377,6 +390,19 @@ class MainWindow(QMainWindow):
                 self.cloud.request_sync(300)
         return ok
 
+    def _set_multi(self, on: bool):
+        """多選模式：只有 Ctrl / Shift + 點擊之後才畫選取高亮（平常只畫「開啟中」的框）。"""
+        if bool(self.nb_list.property("multi")) != on:
+            self.nb_list.setProperty("multi", on)
+            self.nb_list.viewport().update()
+
+    def _on_nb_clicked(self, item: QListWidgetItem):
+        if QApplication.keyboardModifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier):
+            self._set_multi(True)
+            return
+        self._set_multi(False)
+        self._open_item(item)
+
     def _open_item(self, item: QListWidgetItem):
         nb_id = item.data(NB_ROLE)
         if nb_id == self._open_id and self.vault.unlocked:
@@ -476,8 +502,35 @@ class MainWindow(QMainWindow):
     # ───────── 雲端同步 ─────────
     def open_cloud(self):
         CloudDialog(self.cloud, self).exec()
+        self._update_account_ui()
+
+    # ── 切換帳號 ──
+    def _account_email(self) -> str:
+        return self.cloud.client.email if self.cloud.client.signed_in else ""
+
+    def _update_account_ui(self):
+        email = self._account_email()
+        self.setWindowTitle(f"{APP_TITLE} v{APP_VERSION}" + (f" — {email}" if email else ""))
+        short = (email.split("@")[0][:16] + ("…" if len(email.split("@")[0]) > 16 else "")) if email else "本機"
+        self.acct_btn.setText(f"👤 {short}")
+        self.acct_btn.setToolTip((f"目前帳號：{email}" if email else "目前沒有登入雲端帳號") + "\n點一下：切換 / 新增帳號")
+        self.acct_btn.setStyleSheet(f"QPushButton {{ color:{Colors.TEXT_SECONDARY}; background:transparent;"
+                                    "border:none; padding:0 10px; font-size:13px; }")
+
+    def open_accounts(self):
+        dlg = AccountDialog(self.registry, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.chosen is not None:
+            self.switch_account(dlg.chosen)
+
+    def switch_account(self, pid: str):
+        """關掉目前的視窗（會先把未上傳的修改送出並鎖定），由 main() 的迴圈改開另一個帳號的密碼庫。"""
+        if pid == self.registry.active:
+            return
+        self.switch_request = pid
+        self.close()
 
     def _on_synced(self, status: str, text: str, changed):
+        self._update_account_ui()
         self.cloud_btn.setText(f"☁ {STATUS_TEXT.get(status, status)}")
         self.cloud_btn.setToolTip(text or "點一下：雲端同步設定")
         self.cloud_btn.setStyleSheet(f"QPushButton {{ color:{STATUS_COLOR.get(status, Colors.TEXT_MUTED)}; background:transparent;"
@@ -548,7 +601,7 @@ class MainWindow(QMainWindow):
 def run_first_time_setup(vault: Vault, parent=None) -> bool:
     dlg = SetupDialog(vault, parent)
     ok = dlg.exec() == QDialog.DialogCode.Accepted and vault.is_setup
-    vault.lock()        # 建立後金鑰還在記憶體裡；先鎖起來，雙擊筆記本時才會要求輸入密碼
+    vault.lock()        # 建立後金鑰還在記憶體裡；先鎖起來，開啟筆記本時才會要求輸入密碼
     return ok
 
 
@@ -577,20 +630,35 @@ def main() -> int:
     styler = TitleBarStyler(app)       # 系統標題列配合深色主題（Windows 11）
     app.installEventFilter(styler)
 
-    lock = QLockFile(str(vault_dir() / "app.lock"))   # 同一份資料只允許一個程式在寫，避免互相覆蓋
-    if not lock.tryLock(200):
-        QMessageBox.information(None, APP_TITLE, "NoteVault 已經開著了（看一下工作列）。")
-        return 0
+    reg = ProfileRegistry(vault_dir())
+    while True:                                    # 切換帳號 = 關掉視窗、換一個帳號的資料夾重新開（同一個行程，不用重新啟動程式）
+        pdir = reg.active_dir
+        pdir.mkdir(parents=True, exist_ok=True)
+        lock = QLockFile(str(pdir / "app.lock"))   # 同一份資料只允許一個程式在寫，避免互相覆蓋
+        if not lock.tryLock(200):
+            QMessageBox.information(None, APP_TITLE, "這個帳號的 NoteVault 已經開著了（看一下工作列）。")
+            if reg.active != DEFAULT_ID:
+                reg.set_active(DEFAULT_ID)
+                continue
+            return 0
 
-    vault = Vault(vault_dir())
-    if not vault.is_setup and not first_launch_choice(vault, vault_dir(), lambda: run_first_time_setup(vault)):
-        return 0
-    win = MainWindow(vault)
-    win.startup_unlock()                           # 在 show() 之前先蓋上鎖定畫面：解鎖前主畫面連一格都不會閃出來
-    win.show()
-    code = app.exec()
-    lock.unlock()
-    return code
+        vault = Vault(pdir)
+        if not vault.is_setup and not first_launch_choice(vault, pdir, lambda: run_first_time_setup(vault), reg.info(reg.active)["email"]):
+            lock.unlock()
+            if reg.active != DEFAULT_ID:           # 新帳號的歡迎畫面按「離開」：退回預設帳號，而不是整個程式結束
+                reg.set_active(DEFAULT_ID)
+                continue
+            return 0
+        win = MainWindow(vault, reg)
+        win.startup_unlock()                       # 在 show() 之前先蓋上鎖定畫面：解鎖前主畫面連一格都不會閃出來
+        win.show()
+        code = app.exec()
+        lock.unlock()
+        target = win.switch_request
+        win.deleteLater()
+        if target is None:
+            return code
+        reg.set_active(target)
 
 
 if __name__ == "__main__":

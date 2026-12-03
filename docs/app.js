@@ -3,7 +3,7 @@
   'use strict';
   const { Vault, notebookColor, PALETTE, VaultError, WrongPassword } = window.NVVault;
   const U = window.NVUrl, C = window.NVCrypto;
-  const APP_VERSION = '0.3.0';
+  const APP_VERSION = '0.3.4';
 
   /* ───────── Supabase（與 WealthMatrix / VaultMe / WorkPulse 同一個專案；公開金鑰，資料靠 RLS 保護） ───────── */
   const SB_URL = 'https://glbvqhfjqjsnboqkvgjg.supabase.co';
@@ -14,6 +14,11 @@
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } };
   const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* 無痕模式等 */ } };
+
+  /* ───────── 多帳號：每個雲端帳號各自一份本機密碼庫（名稱空間見 nvprofiles.js；預設帳號沿用舊名稱） ───────── */
+  const lsRaw = { getItem(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, setItem(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* 無痕模式等 */ } }, removeItem(k) { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } } };
+  const REG = window.NVProfiles.createRegistry(lsRaw);
+  const NAMES = REG.names(REG.active());
 
   const S = {
     vault: null, sync: null, sb: null, user: null, quick: null,
@@ -222,17 +227,18 @@
   function touched() { if (S.sync && S.user) S.sync.markDirty(); }
   function initCloud() {
     if (!window.supabase || !window.supabase.createClient) { setSyncUi('off', '離線模式（尚未載入雲端套件）'); return; }
-    S.sb = window.supabase.createClient(SB_URL, SB_KEY, { auth: { storageKey: 'notevault.auth', persistSession: true, autoRefreshToken: true } });
+    S.sb = window.supabase.createClient(SB_URL, SB_KEY, { auth: { storageKey: NAMES.authKey, persistSession: true, autoRefreshToken: true } });
     const transport = window.NVCloud.supabaseTransport(S.sb, TABLE, () => (S.user ? S.user.id : null));
     S.sync = window.NVSync.createSync({
       vault: S.vault, transport,
-      loadMeta: () => lsGet('notevault.sync', null), saveMeta: m => lsSet('notevault.sync', m),
+      loadMeta: () => lsGet(NAMES.syncKey, null), saveMeta: m => lsSet(NAMES.syncKey, m),
       onStatus: setSyncUi, onMerged: t => toast(t),
       onChanged: id => { if (id && id === S.nbId && S.vault.unlocked && !S.modal && !S.notesFocused) reloadCurrent(); else render(false); },
     });
     S.sb.auth.getSession().then(({ data }) => {
       S.user = data && data.session ? data.session.user : null;
-      if (S.user) S.sync.syncNow();
+      if (S.user) { REG.setEmail(REG.active(), S.user.email || ''); S.sync.syncNow(); }
+      updateAccountUi();
     });
     S.sb.auth.onAuthStateChange((ev, sess) => {
       const was = S.user; S.user = sess ? sess.user : null;
@@ -244,7 +250,7 @@
     if (!S.sb) return toast('雲端套件還沒載入，請連上網路後重新整理');
     const { data, error } = await S.sb.auth.signInWithPassword({ email, password: pass });
     if (error) return toast('登入失敗：' + error.message, 4000);
-    S.user = data.user; toast('已登入雲端');
+    S.user = data.user; toast('已登入雲端'); REG.setEmail(REG.active(), S.user.email || ''); updateAccountUi();
     await S.sync.onSignedIn();
     render();
   }
@@ -290,6 +296,7 @@
       <button class="btn primary block" data-act="createVault">建立新的密碼庫</button>
       <button class="btn block" data-act="restoreCloud">從雲端還原（登入後下載）</button>
       <button class="btn block" data-act="importFiles">匯入桌面版檔案或備份檔</button>
+      <button class="btn block" data-act="accounts">👤 切換帳號 / 註冊新帳號${REG.emailOf(REG.active()) ? '（目前：' + esc(REG.emailOf(REG.active())) + '）' : ''}</button>
       <div class="small muted" style="margin-top:18px">主密碼只存在你的腦中，不會儲存、也不會上傳。<br>已經在桌面版用過的話，用「匯入」或「從雲端還原」，不要建立新的。</div></div>`;
   }
 
@@ -349,6 +356,7 @@
       toast('同步中…'); await S.sync.syncNow();
     },
     settings() { return settingsSheet(); },
+    accounts() { return accountsSheet(); },
 
     async createVault() {
       const pw = await askText('設定主密碼', '主密碼（至少 6 個字元）', '', { type: 'password', hint: '忘記主密碼只能用救援碼重設；兩者都丟了就無法救回。' });
@@ -496,6 +504,104 @@
     render(); touched(); toast('已刪除');
   }
 
+  /* ───────── 切換帳號 / 註冊 ───────── */
+  function updateAccountUi() {
+    const b = $('#acctBtn'); if (!b) return;
+    const em = REG.emailOf(REG.active());
+    b.title = em ? '目前帳號：' + em + '（點一下切換帳號）' : '切換帳號 / 註冊新帳號';
+    b.classList.toggle('on', !!em);
+  }
+  /** 換到另一個帳號：先把還沒上傳的修改送出，再重新載入頁面（整頁改用那個帳號的儲存名稱空間，記憶體裡的金鑰也一併清掉） */
+  async function switchAccount(id) {
+    if (id === REG.active()) return;
+    try { if (S.sync && S.user) await Promise.race([S.sync.flush(), new Promise(r => setTimeout(r, 3000))]); } catch (e) { /* 網路不好就算了，下次回來會補送 */ }
+    REG.setActive(id); location.reload();
+  }
+  async function removeAccount(id) {
+    const info = REG.list().find(p => p.id === id); if (!info || id === REG.DEFAULT_ID || id === REG.active()) return;
+    if (!(await confirmBox('移除帳號的本機資料', `把 <b>${esc(info.label)}</b> 在這台裝置上的資料刪除？<br>只刪這台裝置上的那一份，雲端不受影響；之後可再新增帳號並從雲端還原。`, '移除', true))) return;
+    const n = REG.names(id);
+    for (const db of [n.vaultDb, n.lockDb]) { try { indexedDB.deleteDatabase(db); } catch (e) { /* ignore */ } }
+    for (const k of [n.syncKey, n.lockKey, n.authKey]) lsRaw.removeItem(k);
+    REG.remove(id); toast('已移除');
+  }
+  async function accountsSheet() {
+    for (;;) {
+      const list = REG.list();
+      const rows = list.map(p => `<div class="menu-row" style="display:flex;gap:8px;align-items:center;margin:6px 0">
+          <button class="btn block ${p.active ? 'primary' : ''}" style="flex:1;text-align:left" data-r="sw:${esc(p.id)}">${p.active ? '● ' : ''}${esc(p.label)}${p.active ? '（目前）' : ''}</button>
+          ${(!p.active && p.id !== REG.DEFAULT_ID) ? `<button class="btn danger small" data-r="rm:${esc(p.id)}" aria-label="移除">移除</button>` : ''}</div>`).join('');
+      const r = await sheet(`<h3>切換帳號</h3>
+        <div class="small muted">每個雲端帳號各有一份獨立的筆記本（各自的主密碼），彼此看不到對方的內容。切換後要輸入該帳號的主密碼。</div>
+        ${rows}<div class="actions"><button class="btn" data-r="">關閉</button><button class="btn primary" data-r="add">＋ 新增帳號（登入／註冊）</button></div>`,
+        { noFocus: true, setup: (ov, close) => ov.addEventListener('click', e => { const b = e.target.closest('[data-r]'); if (b) close(b.dataset.r || undefined); }) });
+      if (!r) return;
+      if (r === 'add') { if (await addAccountSheet()) return; continue; }
+      if (r.startsWith('sw:')) return switchAccount(r.slice(3));
+      if (r.startsWith('rm:')) { await removeAccount(r.slice(3)); continue; }
+    }
+  }
+  /** 新增帳號：登入既有的或註冊新的。成功後直接換過去（回傳 true）；取消或失敗回傳 false。 */
+  async function addAccountSheet() {
+    if (!window.supabase || !window.supabase.createClient) { toast('雲端套件還沒載入，請連上網路後重新整理'); return false; }
+    let register = false, prefill = '';
+    for (;;) {
+      const r = await sheet(`<h3>${register ? '註冊新帳號' : '登入帳號'}</h3>
+        <div class="small muted">${register ? '建立新的雲端帳號（同一個 Supabase 專案）。若專案要求驗證信箱，註冊後要先去信箱點連結再回來登入。' : '輸入要新增的雲端帳號。這是雲端帳號密碼，<b>不是</b>主密碼。'}</div>
+        <label class="field"><span>電子郵件</span><input id="ac_mail" type="email" autocomplete="username" value="${esc(prefill)}"></label>
+        <label class="field"><span>雲端帳號密碼${register ? '（至少 6 個字元）' : ''}</span><input id="ac_pw" type="password" autocomplete="${register ? 'new-password' : 'current-password'}"></label>
+        ${register ? '<label class="field"><span>再輸入一次密碼</span><input id="ac_pw2" type="password" autocomplete="new-password"></label>' : ''}
+        <div class="row"><button class="link-btn" type="button" data-r="toggle">${register ? '← 已有帳號，改登入' : '沒有帳號？註冊'}</button></div>
+        <div class="actions"><button class="btn" data-r="">取消</button><button class="btn primary" data-r="ok">${register ? '註冊並切換' : '登入並切換'}</button></div>`,
+        { sticky: true, setup: (ov, close) => {
+          const grab = () => ({ mail: ov.querySelector('#ac_mail').value.trim(), pw: ov.querySelector('#ac_pw').value, pw2: (ov.querySelector('#ac_pw2') || {}).value });
+          ov.addEventListener('click', e => { const b = e.target.closest('[data-r]'); if (b) close(b.dataset.r === 'ok' ? Object.assign({ ok: 1 }, grab()) : b.dataset.r === 'toggle' ? { toggle: 1, mail: grab().mail } : null); });
+          ov.addEventListener('keydown', e => { if (e.key === 'Enter') close(Object.assign({ ok: 1 }, grab())); });
+        } });
+      if (!r) return false;
+      prefill = r.mail || prefill;
+      if (r.toggle) { register = !register; continue; }
+      if (!r.mail || !r.pw) { toast('請填寫電子郵件與密碼'); continue; }
+      if (register) {
+        if (!r.mail.includes('@')) { toast('電子郵件格式不正確'); continue; }
+        if (r.pw.length < 6) { toast('密碼至少 6 個字元'); continue; }
+        if (r.pw !== r.pw2) { toast('兩次輸入的密碼不一樣'); continue; }
+      }
+      // 目前是「全新、什麼都沒有」的預設帳號 → 直接用它；否則該信箱已有帳號就沿用，沒有就新開一個
+      const fresh = REG.active() === REG.DEFAULT_ID && !S.vault.isSetup && !S.user && !REG.emailOf(REG.DEFAULT_ID);
+      const id = fresh ? REG.DEFAULT_ID : REG.idFor(r.mail);
+      toast(register ? '註冊中…' : '登入中…', 8000);
+      const res = await authForProfile(id, r.mail, r.pw, register);
+      if (res.error) { toast(res.error, 5000); continue; }
+      if (res.confirm) { toast('已寄出驗證信，點信裡的連結後再回來登入', 6000); register = false; continue; }
+      REG.add(id, res.email || r.mail); REG.setEmail(id, res.email || r.mail);
+      if (id === REG.active()) { location.reload(); return true; }                 // 已經是目前這個帳號（例如全新的預設帳號）：重載讓雲端同步接上
+      await switchAccount(id); return true;
+    }
+  }
+  /** 用「該帳號自己的」儲存名稱登入 / 註冊（登入狀態直接存進它的名稱空間，切過去就是登入狀態）。回傳 { email } | { error } | { confirm: true } */
+  async function authForProfile(id, email, pw, register) {
+    const sb = window.supabase.createClient(SB_URL, SB_KEY, { auth: { storageKey: REG.names(id).authKey, persistSession: true, autoRefreshToken: false, detectSessionInUrl: false } });
+    try {
+      if (!register) {
+        const { data, error } = await sb.auth.signInWithPassword({ email, password: pw });
+        if (error) return { error: '登入失敗：' + (error.message || error) };
+        return { email: data.user.email };
+      }
+      const { data, error } = await sb.auth.signUp({ email, password: pw });
+      if (error) {
+        const m = String(error.message || error), code = error.code || '';
+        if (code === 'signup_disabled' || /signups? not allowed/i.test(m)) return { error: '這個雲端專案目前關閉了公開註冊。請到 Supabase 後台 Authentication → Sign In / Providers 暫時開啟 Allow new users to sign up，或在後台 Users → Add user 新增。' };
+        if (code === 'user_already_exists' || /already registered/i.test(m)) return { error: '這個電子郵件已經註冊過了，請直接登入' };
+        if (code === 'weak_password' || /password should be/i.test(m)) return { error: '密碼太弱：至少 6 個字元（建議更長、混合大小寫與數字）' };
+        return { error: '註冊失敗：' + m };
+      }
+      if (data.session) return { email: data.user.email };
+      if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) return { error: '這個電子郵件已經註冊過了，請直接登入' };
+      return { confirm: true };
+    } catch (e) { return { error: '連不上雲端：' + (e.message || e) }; }
+  }
+
   /* ───────── 救援碼 / 設定 / 匯入匯出 ───────── */
   async function showRecovery(code) {
     await sheet(`<h3>請保存你的救援碼</h3><div class="note-box warn">忘記主密碼時，只有這組救援碼能救回資料。<b>只會顯示這一次</b>，請抄下來或存進密碼管理器，不要拍照放雲端相簿。</div>
@@ -514,11 +620,11 @@
     const v = S.vault;
     const cloud = S.user
       ? `<div class="note-box">已登入：<b>${esc(S.user.email || '')}</b></div>${syncBoxHtml()}
-         <div class="row"><button class="btn" data-r="syncNow">立即同步</button><button class="btn" data-r="signout">登出雲端</button></div>`
+         <div class="row"><button class="btn" data-r="syncNow">立即同步</button><button class="btn" data-r="signout">登出雲端</button><button class="btn" data-r="accounts">👤 切換帳號</button></div>`
       : `<div class="small muted">用 WealthMatrix / VaultMe 同一組 Supabase 帳號登入（這是雲端帳號密碼，<b>不是</b>主密碼）。雲端只存密文。</div>
          <label class="field"><span>電子郵件</span><input id="cl_mail" type="email" autocomplete="username"></label>
          <label class="field"><span>雲端帳號密碼</span><input id="cl_pw" type="password" autocomplete="current-password"></label>
-         <div class="row"><button class="btn primary" data-r="signin">登入並同步</button></div>`;
+         <div class="row"><button class="btn primary" data-r="signin">登入並同步</button><button class="btn" data-r="accounts">👤 切換 / 註冊帳號</button></div>`;
     const qs = quickStatus();
     const sec = v.isSetup ? `<h4>快速解鎖</h4>
         <div class="small muted">指紋：${qs.bio ? '✓ 已啟用' : '未啟用'}　6 位數 PIN：${qs.pin ? '✓ 已設定' : '未設定'}<br>開啟 App 時用指紋 / PIN 解鎖，不必每次輸入主密碼。</div>
@@ -540,6 +646,7 @@
     if (!r || !r.act) return;
     if (r.act === 'signin') { if (!r.mail || !r.pw) return toast('請填寫電子郵件與密碼'); return cloudSignIn(r.mail.trim(), r.pw); }
     if (r.act === 'signout') return cloudSignOut();
+    if (r.act === 'accounts') return accountsSheet();
     if (r.act === 'syncNow') { toast('同步中…'); return S.sync.syncNow(); }
     if (r.act === 'quick') return enrollQuick();
     if (r.act === 'quickoff') { S.quick.clear(); S.quick.setOptOut(S.vault.vaultId); return toast('已關閉快速解鎖，之後用主密碼解鎖'); }
@@ -572,7 +679,7 @@
     const t = await askText('清除這台的所有資料', '輸入「清除」確認', '', { hint: '主密碼與所有筆記本會從這台裝置移除。若雲端沒有備份就救不回來。' });
     if (t !== '清除') return;
     await S.vault.wipeEverything(); S.quick.clear(); if (S.sync && S.user) { await cloudSignOut(); }
-    S.nbId = null; S.data = null; lsSet('notevault.sync', null); render(true); toast('已清除');
+    S.nbId = null; S.data = null; lsSet(NAMES.syncKey, null); render(true); toast('已清除');
   }
   function pickFiles() {
     const inp = $('#filePick'); inp.value = '';
@@ -622,14 +729,15 @@
   /* ───────── 啟動 ───────── */
   async function boot() {
     try {
-      S.vault = await Vault.open(window.NVCloud.idbStore('notevault'));
+      S.vault = await Vault.open(window.NVCloud.idbStore(NAMES.vaultDb));
     } catch (e) {
       document.body.innerHTML = `<div class="welcome"><h1>無法開啟本機儲存</h1><div class="muted">${esc(e.message || e)}<br>請確認不是無痕模式，且瀏覽器允許網站儲存資料。</div></div>`; return;
     }
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
     let ls = null; try { ls = window.localStorage; ls.getItem('x'); } catch (e) { const m = new Map(); ls = { getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k) }; }
-    S.quick = window.NVLock.createQuickLock({ storage: ls });
+    S.quick = window.NVLock.createQuickLock({ storage: ls, key: NAMES.lockKey, keyStore: window.NVCloud.idbStore(NAMES.lockDb) });
     initCloud();
+    updateAccountUi();
     render(true);
     if (S.vault.isSetup && quickStatus().enrolled) showLockScreen();      // 開啟 App 就要先用指紋 / PIN 解鎖
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

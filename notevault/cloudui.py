@@ -2,14 +2,18 @@
 同步演算法本身在 cloudsync.py（不依賴 Qt）；這裡只負責排程（防抖 / 每 5 分鐘 / 背景執行緒）與畫面。"""
 from __future__ import annotations
 
+import shutil
+import tempfile
 import threading
 from pathlib import Path
 
 from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
-from PyQt6.QtWidgets import QApplication, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox
+from PyQt6.QtWidgets import (QApplication, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+                             QMessageBox)
 
 from notevault import cloudsync
 from notevault.dialogs import PasswordEdit, _Base, _btn, _hint, _title, confirm
+from notevault.profiles import DEFAULT_ID, ProfileRegistry
 from notevault.theme import Colors
 from notevault.vault import Vault
 
@@ -211,6 +215,120 @@ class CloudLoginDialog(_Base):
         self.accept()
 
 
+class _LoginProbe:
+    """「新增帳號」用的暫時登入器：先在暫存資料夾登入 / 註冊，成功後才由 ProfileRegistry.adopt 把登入狀態放進帳號資料夾。
+    介面與 CloudController 相同（給 CloudLoginDialog 用）。"""
+
+    def __init__(self, tmp_dir: Path, **client_kw):
+        self.client = cloudsync.SupabaseClient(Path(tmp_dir) / "cloud.json", **client_kw)
+
+    def sign_in(self, email: str, password: str) -> None:
+        self.client.sign_in(email, password)
+
+    def sign_up(self, email: str, password: str) -> None:
+        self.client.sign_up(email, password)
+
+
+class AccountDialog(_Base):
+    """切換帳號：列出這台電腦上的帳號（每個帳號各有獨立的筆記本），可切換、新增（登入或註冊）、移除本機資料。
+    結果放在 self.chosen（要切換到的帳號 id；None = 沒有切換）。"""
+
+    def __init__(self, registry: ProfileRegistry, parent=None, client_kw: dict | None = None):
+        super().__init__(parent, 480)
+        self.registry = registry
+        self.client_kw = client_kw or {}                  # 測試用：指向假的 Supabase（url / key）
+        self.chosen: str | None = None
+        self.setWindowTitle("切換帳號")
+        self.lay.addWidget(_title("切換帳號"))
+        self.lay.addWidget(_hint("每個雲端帳號各有一份獨立的筆記本（各自的主密碼），彼此看不到對方的內容。"
+                                 "切換後會重新開啟，並要求輸入該帳號的主密碼。"))
+        self.listw = QListWidget()
+        self.listw.setMinimumHeight(150)
+        self.listw.itemDoubleClicked.connect(lambda *_: self._switch())
+        self.lay.addWidget(self.listw)
+        self.lay.addWidget(self.err)
+        row = QHBoxLayout()
+        self.b_add = _btn("＋ 新增帳號（登入／註冊）", "ghost")
+        self.b_add.clicked.connect(self._add)
+        self.b_rm = _btn("移除本機資料", "danger")
+        self.b_rm.clicked.connect(self._remove)
+        row.addWidget(self.b_add)
+        row.addWidget(self.b_rm)
+        row.addStretch()
+        self.lay.addLayout(row)
+        row2 = QHBoxLayout()
+        row2.addStretch()
+        close = _btn("關閉")
+        close.clicked.connect(self.reject)
+        self.b_switch = _btn("切換到選取的帳號", "primary")
+        self.b_switch.setDefault(True)
+        self.b_switch.clicked.connect(self._switch)
+        row2.addWidget(close)
+        row2.addWidget(self.b_switch)
+        self.lay.addLayout(row2)
+        self._fill(self.registry.active)
+
+    def _fill(self, select_id: str | None = None):
+        self.listw.clear()
+        for p in self.registry.list():
+            tags = []
+            if p["active"]:
+                tags.append("目前")
+            if not p["has_vault"]:
+                tags.append("尚無資料")
+            if not p["signed_in"] and p["email"]:
+                tags.append("已登出雲端")
+            it = QListWidgetItem(("● " if p["active"] else "    ") + p["label"] + (f"　（{'、'.join(tags)}）" if tags else ""))
+            it.setData(Qt.ItemDataRole.UserRole, p["id"])
+            self.listw.addItem(it)
+            if p["id"] == select_id:
+                self.listw.setCurrentItem(it)
+
+    def _selected(self) -> str | None:
+        it = self.listw.currentItem()
+        return None if it is None else it.data(Qt.ItemDataRole.UserRole)
+
+    def _switch(self):
+        pid = self._selected()
+        if pid is None:
+            return self.show_error("請先選一個帳號")
+        if pid == self.registry.active:
+            return self.show_error("目前就是這個帳號")
+        self.chosen = pid
+        self.accept()
+
+    def _add(self):
+        tmp = Path(tempfile.mkdtemp(prefix="nvacct_"))
+        try:
+            probe = _LoginProbe(tmp, **self.client_kw)
+            if CloudLoginDialog(probe, self, "新增帳號：登入或註冊", allow_register=True).exec() != QDialog.DialogCode.Accepted:
+                return
+            pid = self.registry.adopt(probe.client)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        if pid == self.registry.active:
+            QMessageBox.information(self, "切換帳號", "這個帳號就是目前使用中的帳號。")
+            return self._fill(pid)
+        self.chosen = pid
+        self.accept()
+
+    def _remove(self):
+        pid = self._selected()
+        if pid is None:
+            return self.show_error("請先選一個帳號")
+        if pid == DEFAULT_ID:
+            return self.show_error("「預設」那份不能移除（要停用雲端請在「雲端同步」登出）")
+        if pid == self.registry.active:
+            return self.show_error("目前使用中的帳號不能移除，請先切換到別的帳號")
+        label = self.registry.info(pid)["label"]
+        if not confirm(self, "移除帳號的本機資料",
+                       f"要把 {label} 在這台電腦上的筆記本資料刪除嗎？\n\n只刪除這台電腦上的那一份，雲端上的資料不受影響；之後可以再「新增帳號」登入並從雲端還原。",
+                       "移除", danger=True):
+            return
+        self.registry.remove(pid)
+        self._fill(self.registry.active)
+
+
 class CloudDialog(_Base):
     """設定 → 雲端同步：登入 / 登出 / 立即同步 / 目前狀態。"""
 
@@ -303,12 +421,13 @@ def resolve_mismatch(parent, ctl: CloudController) -> bool:
     return False
 
 
-def first_launch_choice(vault: Vault, data_dir: Path, create_new) -> bool:
+def first_launch_choice(vault: Vault, data_dir: Path, create_new, account: str = "") -> bool:
     """尚未設定密碼庫（新電腦）：問要「建立新的」還是「從雲端還原」。create_new() 是原本的第一次設定流程。
     回傳 True = 已經有可用的密碼庫（新建或還原），False = 使用者離開。"""
     while True:
+        who = f"帳號 {account} 在" if account else ""
         box = QMessageBox(QMessageBox.Icon.Question, "歡迎使用 NoteVault",
-                          "這台電腦還沒有 NoteVault 資料。\n\n如果你在別台電腦或手機已經用過，請選「從雲端還原」，不要建立新的。",
+                          f"{who}這台電腦還沒有 NoteVault 資料。\n\n如果你在別台電腦或手機已經用過，請選「從雲端還原」，不要建立新的。",
                           QMessageBox.StandardButton.NoButton)
         new = box.addButton("建立新的密碼庫", QMessageBox.ButtonRole.AcceptRole)
         restore = box.addButton("從雲端還原", QMessageBox.ButtonRole.ActionRole)
@@ -321,8 +440,8 @@ def first_launch_choice(vault: Vault, data_dir: Path, create_new) -> bool:
         if c is quit_ or c is None:
             return False
         ctl = CloudController(vault, data_dir)
-        if CloudLoginDialog(ctl, None, "從雲端還原：登入", allow_register=False).exec() != QDialog.DialogCode.Accepted:
-            continue
+        if not ctl.client.signed_in and CloudLoginDialog(ctl, None, "從雲端還原：登入", allow_register=False).exec() != QDialog.DialogCode.Accepted:
+            continue                                  # 已經登入（例如剛從「切換帳號」新增的帳號）就直接還原，不用再輸入一次
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             status, text = ctl.sync_blocking()

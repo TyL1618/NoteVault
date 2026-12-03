@@ -163,7 +163,7 @@ class SetupDialog(_Base):
         self.setWindowTitle("第一次使用：設定主密碼")
         self.lay.addWidget(_title("設定主密碼"))
         self.lay.addWidget(_hint(
-            "雙擊筆記本時需要輸入這組密碼，筆記本內容（網址、帳號、密碼、筆記）會用它加密。\n"
+            "開啟筆記本時需要輸入這組密碼，筆記本內容（網址、帳號、密碼、筆記）會用它加密。\n"
             "接下來會給你一組「救援碼」，忘記密碼時靠它救回。"))
         form = QFormLayout()
         form.setSpacing(10)
@@ -606,7 +606,7 @@ class SettingsDialog(_Base):
         self.stay.toggled.connect(lambda on: self.grace.setEnabled(not on))
         self.lay.addWidget(QLabel("（關閉上面那個選項時）解鎖後免再輸入密碼的時間"))
         self.lay.addWidget(self.grace)
-        self.lay.addWidget(_hint("0 = 每次雙擊筆記本都要輸入密碼（最安全）。設成 5 就是 5 分鐘內再開別本不用重打。"))
+        self.lay.addWidget(_hint("0 = 每次開啟筆記本都要輸入密碼（最安全）。設成 5 就是 5 分鐘內再開別本不用重打。"))
 
         self.lay.addSpacing(6)
         items = [("變更主密碼…", self._change_pw), ("重新產生救援碼…", self._new_recovery)]

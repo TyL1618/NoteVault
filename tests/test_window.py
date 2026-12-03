@@ -67,11 +67,21 @@ def test_notebook_flow(win):
     assert len(v.list.selected_entries()) == 2
     v._copy_selected_urls()
     assert QGuiApplication.clipboard().text() == "www.haaabbbb.com\nhttps://www.aaaabbbb.com"
-    # 雙擊單筆 = 複製該網址
-    v.list.clearSelection()
-    v.list.item(1).setSelected(True)
-    v._on_double_click(v.list.item(1))
-    assert QGuiApplication.clipboard().text() == "caaabbbb.com"
+    # 雙擊單筆 = 用預設瀏覽器開啟該網址（不再是複製）
+    from notevault import browser
+    opened = []
+    orig = browser.open_url
+    browser.open_url = lambda url, private=False, **k: (opened.append((url, private)), (True, "已開啟網站"))[1]
+    try:
+        v.list.clearSelection()
+        v.list.item(1).setSelected(True)
+        v._on_double_click(v.list.item(1))
+        assert opened == [("https://caaabbbb.com", False)]
+        assert QGuiApplication.clipboard().text() == "www.haaabbbb.com\nhttps://www.aaaabbbb.com"      # 剪貼簿沒被動到
+        v._open_current(True)                                       # 右鍵「無痕開啟網站」
+        assert opened[-1] == ("https://caaabbbb.com", True)
+    finally:
+        browser.open_url = orig
     # 搜尋
     v.search.setText("haaa")
     assert v.list.count() == 1
@@ -351,7 +361,7 @@ def test_manual_lock_shows_lockscreen_and_setting_off_does_not(win):
     win.lockpage.pw.setText("pass-1234")
     win.lockpage._submit()
     assert win.cstack.currentIndex() == 0
-    win.vault.set_setting("stay_unlocked", False)                          # 關掉「啟動時輸入一次」：回到雙擊才問、清單可見
+    win.vault.set_setting("stay_unlocked", False)                          # 關掉「啟動時輸入一次」：回到點開才問、清單可見
     win.lock_all()
     assert win.cstack.currentIndex() == 0
     assert win.startup_unlock() is False and win.cstack.currentIndex() == 0
@@ -405,3 +415,35 @@ def test_ctrl_click_multiselect_in_notebook_list(win):
     QTest.mouseClick(vp, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ShiftModifier, pos=pos(1))
     assert len(win.nb_list.selectedItems()) >= 2          # Shift 連選不會被「點選單一」邏輯吃掉
     win.hide()
+
+
+def test_single_click_opens_notebook_and_hides_selection_frame(win):
+    """點一下就開啟（不用雙擊）；平常只有「開啟中」的框，沒有選取框。"""
+    from PyQt6.QtTest import QTest
+    from notevault.widgets import OPEN_ROLE
+    win.show()
+    for _ in range(3):
+        win.new_notebook()
+    a, b, c = (win.nb_list.item(i) for i in range(3))
+    QTest.mouseClick(win.nb_list.viewport(), Qt.MouseButton.LeftButton, pos=win.nb_list.visualItemRect(b).center())
+    assert win._open_id == b.data(Qt.ItemDataRole.UserRole)
+    assert [win.nb_list.item(i).data(OPEN_ROLE) for i in range(3)] == [False, True, False]
+    assert not win.nb_list.property("multi")                       # 沒有選取高亮
+    QTest.mouseClick(win.nb_list.viewport(), Qt.MouseButton.LeftButton, pos=win.nb_list.visualItemRect(c).center())
+    assert win._open_id == c.data(Qt.ItemDataRole.UserRole)       # 再點另一本 = 換成那一本
+
+
+def test_ctrl_click_multiselects_without_opening(win):
+    from PyQt6.QtTest import QTest
+    win.show()
+    for _ in range(3):
+        win.new_notebook()
+    a, b, c = (win.nb_list.item(i) for i in range(3))
+    QTest.mouseClick(win.nb_list.viewport(), Qt.MouseButton.LeftButton, pos=win.nb_list.visualItemRect(a).center())
+    opened = win._open_id
+    QTest.mouseClick(win.nb_list.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ControlModifier,
+                     pos=win.nb_list.visualItemRect(c).center())
+    assert win._open_id == opened                                  # Ctrl+點擊不開啟別本
+    assert win.nb_list.property("multi") and c.isSelected()
+    QTest.mouseClick(win.nb_list.viewport(), Qt.MouseButton.LeftButton, pos=win.nb_list.visualItemRect(b).center())
+    assert not win.nb_list.property("multi") and win._open_id == b.data(Qt.ItemDataRole.UserRole)

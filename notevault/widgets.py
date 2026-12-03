@@ -246,9 +246,8 @@ COLOR_ROLE = Qt.ItemDataRole.UserRole + 2
 
 class NotebookDelegate(QStyledItemDelegate):
     """左側筆記本清單的自繪列。
-    - 點選（selected）：青色高亮
-    - 開啟中（OPEN_ROLE=True，右邊正在顯示這本）：粉紅色外框 + 左側色條 + 「開啟中」標籤
-    兩者可以同時存在在不同列：右邊顯示 A，左邊點選 C -> A 有粉紅框、C 是青色高亮。"""
+    - 開啟中（OPEN_ROLE=True，右邊正在顯示這本）：粉紅色外框 + 左側色條 + 「開啟中」標籤（點一下就開啟，所以平常只有這一種框）
+    - 多選（清單的 "multi" 屬性為 True，Ctrl / Shift + 點擊時）：被選到的列畫青色高亮，用來一次刪除多本。"""
 
     def sizeHint(self, option, index):
         return QSize(option.rect.width(), 50)
@@ -260,8 +259,10 @@ class NotebookDelegate(QStyledItemDelegate):
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(option.rect).adjusted(3, 3, -3, -3)
-        selected = bool(option.state & QStyle.StateFlag.State_Selected)
-        hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        # 點一下就開啟，所以平常不畫「選取框」，只有開啟中的粉紅框；Ctrl / Shift 多選（為了一次刪除）時才畫選取高亮
+        selected = bool(option.state & QStyle.StateFlag.State_Selected) and bool(option.widget is not None and option.widget.property("multi"))
+        # 鍵盤游標（方向鍵移動的目前列）用淡淡的 hover 樣式表示，不然看不出現在在哪
+        hover = bool(option.state & (QStyle.StateFlag.State_MouseOver | QStyle.StateFlag.State_HasFocus))
         opened = bool(index.data(OPEN_ROLE))
         path = QPainterPath()
         path.addRoundedRect(r, 9, 9)
@@ -338,7 +339,7 @@ class NotebookDelegate(QStyledItemDelegate):
 
 
 class EntryList(QListWidget):
-    """Ctrl+點擊多選、Shift+點擊連選。沒有編輯觸發（雙擊 = 複製網址）。"""
+    """Ctrl+點擊多選、Shift+點擊連選。沒有編輯觸發（雙擊 = 開啟網站）。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -652,7 +653,7 @@ class PreviewPanel(QWidget):
         self.multi_del.clicked.connect(self.deleteSelectedClicked)
         ml.addWidget(self.multi_btn)
         ml.addWidget(self.multi_del)
-        hint = QLabel("Ctrl+點擊 加選／取消　Shift+點擊 連選\nCtrl+C 或雙擊 也可以複製")
+        hint = QLabel("Ctrl+點擊 加選／取消　Shift+點擊 連選\nCtrl+C 也可以複製（雙擊 = 開啟網站）")
         hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         hint.setStyleSheet(f"color:{Colors.TEXT_MUTED}; font-size:12px; background:transparent;")
         ml.addWidget(hint)

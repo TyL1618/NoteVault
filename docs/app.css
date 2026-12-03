@@ -128,3 +128,4 @@ button { cursor: pointer; }
 #toast { position: fixed; left: 50%; transform: translate(-50%, 20px); bottom: calc(86px + var(--safe-b)); background: var(--elevated); border: 1px solid var(--accent); border-radius: 10px;
   padding: 9px 16px; opacity: 0; pointer-events: none; transition: .25s; z-index: 40; max-width: 90vw; }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
+#acctBtn.on { color: var(--accent, #22d3ee); }

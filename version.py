@@ -3,4 +3,4 @@
 APP_NAME = "NoteVault"          # 資料夾名 = .spec 名 = exe 名 = %AppData% 資料夾名
 APP_TITLE = "NoteVault 資料夾筆記本"        # 視窗標題用的顯示名稱
 APP_ID = "yungan.notevault"           # Windows AppUserModelID（工作列分組與圖示用）
-APP_VERSION = "0.3.3"
+APP_VERSION = "0.3.5"
