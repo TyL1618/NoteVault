@@ -2,8 +2,8 @@
 (function () {
   'use strict';
   const { Vault, notebookColor, PALETTE, VaultError, WrongPassword } = window.NVVault;
-  const U = window.NVUrl, C = window.NVCrypto;
-  const APP_VERSION = '0.3.4';
+  const U = window.NVUrl, C = window.NVCrypto, NI = window.NVItems;
+  const APP_VERSION = '0.3.6';
 
   /* ───────── Supabase（與 WealthMatrix / VaultMe / WorkPulse 同一個專案；公開金鑰，資料靠 RLS 保護） ───────── */
   const SB_URL = 'https://glbvqhfjqjsnboqkvgjg.supabase.co';
@@ -22,7 +22,7 @@
 
   const S = {
     vault: null, sync: null, sb: null, user: null, quick: null,
-    nbId: null, data: null, q: '', selecting: false, picked: new Set(), notesOpen: false, nbQ: '',
+    nbId: null, data: null, tab: 'urls', itemTyping: false, q: '', selecting: false, picked: new Set(), notesOpen: false, nbQ: '',
     syncState: 'off', syncText: '', modal: 0,
     cfg: Object.assign({ autolock: 5 }, lsGet('notevault.cfg', {})),
     lastActive: Date.now(), hiddenAt: 0, deleteGraceUntil: 0,
@@ -283,11 +283,13 @@
     if (!v.isSetup) { app.className = ''; app.innerHTML = welcomeHtml(); return; }
     app.className = S.nbId ? 'show-main' : '';
     const keep = { side: (app.querySelector('.side .scroll') || {}).scrollTop, main: (app.querySelector('.main .scroll') || {}).scrollTop };
+    const ii = app.querySelector('#itemInput'), keepItem = ii ? { v: ii.value, f: document.activeElement === ii } : null;
     app.innerHTML = `<section class="side">${sideHtml()}</section><section class="main">${mainHtml()}</section>`;
     if (!resetScroll) {
       const s = app.querySelector('.side .scroll'), m = app.querySelector('.main .scroll');
       if (s && keep.side) s.scrollTop = keep.side; if (m && keep.main) m.scrollTop = keep.main;
     }
+    if (keepItem) { const n = app.querySelector('#itemInput'); if (n) { n.value = keepItem.v; if (keepItem.f) n.focus(); } }
   }
 
   function welcomeHtml() {
@@ -314,7 +316,7 @@
 
   function entriesShown() {
     const q = S.q.trim().toLowerCase();
-    let list = (S.data.entries || []).slice().sort((a, b) => U.compareUrls(a.url || '', b.url || ''));
+    let list = NI.urlsOf(S.data.entries).sort((a, b) => U.compareUrls(a.url || '', b.url || ''));
     if (S.data.sort === 'desc') list.reverse();
     if (q) list = list.filter(e => [e.url, e.memo, e.user].join(' ').toLowerCase().includes(q));
     return list;
@@ -326,18 +328,43 @@
     return `<span class="avatar" style="background:hsl(${hue(host)} 75% 62%)">${icon ? `<img alt="" src="data:image/png;base64,${esc(icon)}">` : letter}</span>`;
   }
 
+  function headHtml(nb) {
+    return `<div class="pane-head"><h2 style="color:${notebookColor(nb)}">${esc(nb.name)}</h2>
+        <button class="btn small" data-act="toggleNotes">${S.notesOpen ? '收起筆記' : '筆記'}</button>
+        <button class="btn small" data-act="mainMenu">⋯</button></div>
+      ${S.notesOpen ? `<div class="notes"><textarea id="notesBox" placeholder="這本筆記本的筆記…">${esc(S.data.notes || '')}</textarea></div>` : ''}`;
+  }
+  function tabsHtml() {
+    const [done, total] = NI.counts(NI.itemsOf(S.data.entries)), left = total - done;
+    return `<div class="tabs"><button class="chip ${S.tab === 'list' ? '' : 'on'}" data-act="setTab" data-tab="urls">網址</button>
+      <button class="chip ${S.tab === 'list' ? 'on' : ''}" data-act="setTab" data-tab="list">清單${left ? ' ' + left : ''}</button></div>`;
+  }
+  /** 清單頁：購物 / 待辦（資料規則見 nvitems.js；項目存在 entries 裡，kind === 'item'）。 */
+  function listHtml(nb) {
+    const items = NI.ordered(NI.itemsOf(S.data.entries)), [done, total] = NI.counts(items);
+    const rows = items.map(e => `<div class="item ${e.done ? 'done' : ''}">
+        <input type="checkbox" data-act="toggleItem" data-id="${esc(e.id)}" ${e.done ? 'checked' : ''} aria-label="完成">
+        <span class="t" data-act="editItem" data-id="${esc(e.id)}">${esc(e.text)}</span>
+        <button class="x" data-act="delItem" data-id="${esc(e.id)}" aria-label="刪除">✕</button></div>`).join('');
+    return `${headHtml(nb)}${tabsHtml()}
+      <div class="pane-head" style="padding-top:0"><input class="search" id="itemInput" placeholder="新增項目，按 Enter（例如：牛奶）" maxlength="${NI.MAX_TEXT}" autocomplete="off" enterkeyhint="done">
+        <button class="btn small primary" data-act="addItem">＋ 新增</button></div>
+      <div class="scroll">${rows || '<div class="empty">這本筆記本的清單還是空的<br>在上面輸入項目、按 Enter 加入；<br>點圈圈打勾表示完成，可當購物清單或待辦清單</div>'}</div>
+      ${total ? `<div class="pane-head list-foot"><span class="muted small" style="flex:1">已完成 ${done} / ${total}${done === total ? ' 🎉' : ''}</span>
+        <button class="btn small" data-act="uncheckAll" ${done ? '' : 'disabled'}>全部取消勾選</button><button class="btn small danger" data-act="clearDone" ${done ? '' : 'disabled'}>清除已完成</button></div>` : ''}`;
+  }
+  const findItem = id => NI.itemsOf(S.data.entries).find(x => x.id === id);
+
   function mainHtml() {
     const nb = S.vault.notebooks().find(n => n.id === S.nbId);
     if (!nb || !S.data) return `<div class="empty" style="margin:auto">${S.vault.notebooks().length ? '← 選一本筆記本' : ''}</div>`;
-    const list = entriesShown(), total = (S.data.entries || []).length;
+    if (S.tab === 'list') return listHtml(nb);
+    const list = entriesShown(), total = NI.urlsOf(S.data.entries).length;
     const rows = list.map(e => `<div class="entry ${S.picked.has(e.id) ? 'sel' : ''}" data-act="${S.selecting ? 'pick' : 'entryMenu'}" data-id="${esc(e.id)}">
         ${S.selecting ? `<input type="checkbox" ${S.picked.has(e.id) ? 'checked' : ''} tabindex="-1">` : avatarHtml(e)}
         <div class="tx"><div class="u">${esc(shortUrl(e.url))}</div>${e.memo ? `<div class="m">${esc(e.memo)}</div>` : ''}
         ${(e.user || e.pw) ? `<div class="a">${e.user ? '👤 ' + esc(e.user) : ''}${e.pw ? ' 🔑 ••••••' : ''}</div>` : ''}</div></div>`).join('');
-    return `<div class="pane-head"><h2 style="color:${notebookColor(nb)}">${esc(nb.name)}</h2>
-        <button class="btn small" data-act="toggleNotes">${S.notesOpen ? '收起筆記' : '筆記'}</button>
-        <button class="btn small" data-act="mainMenu">⋯</button></div>
-      ${S.notesOpen ? `<div class="notes"><textarea id="notesBox" placeholder="這本筆記本的筆記…">${esc(S.data.notes || '')}</textarea></div>` : ''}
+    return `${headHtml(nb)}${tabsHtml()}
       <div class="pane-head" style="padding-top:0"><input class="search" id="entrySearch" placeholder="搜尋網址 / 備註 / 帳號（${total} 筆）" value="${esc(S.q)}">
         <button class="btn small" data-act="toggleSort" title="排序方向">${S.data.sort === 'desc' ? 'Z→A' : 'A→Z'}</button></div>
       ${S.selecting ? `<div class="pane-head" style="padding-top:0"><span class="muted small" style="flex:1">已選 ${S.picked.size} 筆</span>
@@ -379,7 +406,7 @@
     },
     async openNb(el) {
       if (!(await ensureUnlocked())) return;
-      S.nbId = el.dataset.id; S.q = ''; S.picked.clear(); S.selecting = false;
+      S.nbId = el.dataset.id; S.q = ''; S.picked.clear(); S.selecting = false; S.tab = 'urls'; S.itemTyping = false;
       try { S.data = await S.vault.loadNotebook(S.nbId); } catch (e) { toast(e.message, 4000); S.nbId = null; S.data = null; }
       render(true);
     },
@@ -402,6 +429,31 @@
     },
 
     toggleNotes() { S.notesOpen = !S.notesOpen; render(false); },
+    setTab(el) { S.tab = el.dataset.tab === 'list' ? 'list' : 'urls'; S.q = ''; render(false); },
+    async addItem() {
+      const inp = $('#itemInput'), it = NI.newItem(inp ? inp.value : '', newId(), Date.now() / 1000);
+      if (!it) { if (inp) inp.focus(); return; }
+      inp.value = ''; S.itemTyping = false;                 // 先清空：render 會把輸入框裡「現在的字」還原回去
+      S.data.entries.push(it); await saveCurrent(); render(false);
+      const n = $('#itemInput'); if (n) n.focus();
+    },
+    async toggleItem(el) { const e = findItem(el.dataset.id); if (!e) return; e.done = !e.done; await saveCurrent(); render(false); },
+    async editItem(el) {
+      const e = findItem(el.dataset.id); if (!e) return;
+      const t = await askText('修改項目', '項目內容', e.text); if (t == null) return;
+      const nt = String(t).trim().slice(0, NI.MAX_TEXT); if (!nt || nt === e.text) return;
+      e.text = nt; await saveCurrent(); render(false);
+    },
+    async delItem(el) {
+      const e = findItem(el.dataset.id); if (!e) return;
+      S.data.entries = S.data.entries.filter(x => x.id !== e.id); await saveCurrent(); render(false); toast(`已刪除「${e.text}」`);
+    },
+    async uncheckAll() { let n = 0; for (const e of NI.itemsOf(S.data.entries)) if (e.done) { e.done = false; n++; } if (n) { await saveCurrent(); render(false); } },
+    async clearDone() {
+      const n = NI.itemsOf(S.data.entries).filter(e => e.done).length; if (!n) return;
+      if (!(await confirmBox('清除已完成', `確定刪除已完成的 ${n} 個項目？`, '刪除', true))) return;
+      S.data.entries = S.data.entries.filter(e => !(NI.isItem(e) && e.done)); await saveCurrent(); render(false);
+    },
     async toggleSort() { S.data.sort = S.data.sort === 'desc' ? 'asc' : 'desc'; await saveCurrent(); render(false); },
     async addEntry() { await editEntry(null); },
     async entryMenu(el) {
@@ -436,7 +488,7 @@
     async mainMenu() {
       const r = await menuSheet('筆記本選單', [{ id: 'bulk', label: '批次貼上網址' }, { id: 'select', label: '多選（可一次刪除）' },
         { id: 'lock', label: '鎖定' }]);
-      if (r === 'bulk') await bulkPaste(); else if (r === 'select') { S.selecting = true; render(false); } else if (r === 'lock') lockNow(false);
+      if (r === 'bulk') { S.tab = 'urls'; await bulkPaste(); } else if (r === 'select') { S.tab = 'urls'; S.selecting = true; render(false); } else if (r === 'lock') lockNow(false);
     },
   };
 
@@ -712,9 +764,12 @@
   document.addEventListener('input', ev => {
     if (ev.target.id === 'nbSearch') { S.nbQ = ev.target.value; const sc = $('.side .scroll'); const pos = ev.target.selectionStart; $('.side').innerHTML = sideHtml(); const n = $('#nbSearch'); n.focus(); n.setSelectionRange(pos, pos); }
     else if (ev.target.id === 'entrySearch') { S.q = ev.target.value; const pos = ev.target.selectionStart; $('.main').innerHTML = mainHtml(); const n = $('#entrySearch'); n.focus(); n.setSelectionRange(pos, pos); }
+    else if (ev.target.id === 'itemInput') S.itemTyping = ev.target.value !== '';
     else if (ev.target.id === 'notesBox') { S.notesFocused = true; clearTimeout(S.notesTimer); const val = ev.target.value; S.notesTimer = setTimeout(async () => { S.data.notes = val; await saveCurrent(); S.notesFocused = false; }, 700); }
   });
-  addEventListener('keydown', ev => { if (ev.key === 'Escape') { const ov = document.querySelector('.overlay:last-child'); if (ov && ov.close) ov.close(undefined); } });
+  addEventListener('keydown', ev => {
+    if (ev.key === 'Enter' && ev.target && ev.target.id === 'itemInput' && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); ACT.addItem(); }   // 輸入法選字的 Enter 不算
+    if (ev.key === 'Escape') { const ov = document.querySelector('.overlay:last-child'); if (ov && ov.close) ov.close(undefined); } });
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { S.hiddenAt = Date.now(); if (S.sync && S.user) S.sync.flush(); }

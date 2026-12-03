@@ -240,7 +240,7 @@ def test_toolbar_and_preview_fit_without_overlap_at_any_window_size(qapp, tmp_pa
     for _ in range(6):
         qapp.processEvents()
     view = w.view
-    items = [view.tab_urls, view.tab_notes, view.search, view.sort_btn, view.bulk_btn, view.add_btn]
+    items = [view.tab_urls, view.tab_list, view.tab_notes, view.search, view.sort_btn, view.bulk_btn, view.add_btn]
     rects = [(b.mapTo(view, b.rect().topLeft()).x(), b.mapTo(view, b.rect().topRight()).x(), b.text() if hasattr(b, "text") else "search") for b in items]
     for left, right, name in rects:
         assert left >= 0 and right <= view.width() + 1, f"{ww}px：工具列元件 {name!r} 超出範圍（{left}..{right} / {view.width()}）"

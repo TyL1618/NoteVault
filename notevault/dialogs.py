@@ -7,10 +7,10 @@ from pathlib import Path
 
 from PyQt6.QtCore import Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices, QGuiApplication, QIcon, QPixmap
-from PyQt6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
                              QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget)
 
-from notevault import urltools
+from notevault import browser, urltools
 from notevault import widgets
 from notevault.app_paths import resource_path
 from notevault.theme import Colors, Fonts
@@ -587,11 +587,12 @@ class ChangePasswordDialog(_Base):
 
 
 class SettingsDialog(_Base):
-    def __init__(self, vault: Vault, data_dir: Path, parent=None, cloud=None):
+    def __init__(self, vault: Vault, data_dir: Path, parent=None, cloud=None, app_settings: dict | None = None):
         super().__init__(parent, 500)
         self.vault = vault
         self.data_dir = data_dir
         self.cloud = cloud
+        self.app_settings = app_settings                  # 這台電腦的設定（config.json）；None = 不顯示瀏覽器選項
         self.setWindowTitle("設定")
         self.lay.addWidget(_title("設定"))
 
@@ -607,6 +608,23 @@ class SettingsDialog(_Base):
         self.lay.addWidget(QLabel("（關閉上面那個選項時）解鎖後免再輸入密碼的時間"))
         self.lay.addWidget(self.grace)
         self.lay.addWidget(_hint("0 = 每次開啟筆記本都要輸入密碼（最安全）。設成 5 就是 5 分鐘內再開別本不用重打。"))
+
+        self.browser_box = None
+        if app_settings is not None:
+            self.lay.addSpacing(6)
+            self.lay.addWidget(QLabel("開啟網站（雙擊 / 右鍵）使用的瀏覽器"))
+            dflt = browser.default_browser()
+            self.browser_box = QComboBox()
+            self.browser_box.addItem(f"跟隨系統預設（目前：{dflt.name if dflt else '未偵測到'}）", "")
+            have = browser.installed(dflt)
+            for exe_name, b in have:
+                self.browser_box.addItem(b.name, exe_name)
+            saved = str(app_settings.get("browser") or "").lower()
+            if saved and all(saved != e for e, _ in have):          # 之前選的瀏覽器現在找不到：仍列出來，才不會默默被改掉
+                self.browser_box.addItem(f"{browser.browser_for_exe(saved).name}（找不到）", saved)
+            self.browser_box.setCurrentIndex(max(0, self.browser_box.findData(saved)))
+            self.lay.addWidget(self.browser_box)
+            self.lay.addWidget(_hint("只影響這台電腦。無痕開啟也會用這裡選的瀏覽器（Chrome / Edge / Firefox / Brave 都支援）。"))
 
         self.lay.addSpacing(6)
         items = [("變更主密碼…", self._change_pw), ("重新產生救援碼…", self._new_recovery)]
@@ -629,6 +647,8 @@ class SettingsDialog(_Base):
     def _close(self):
         self.vault.set_setting("grace_minutes", self.grace.value())
         self.vault.set_setting("stay_unlocked", self.stay.isChecked())
+        if self.browser_box is not None:
+            self.app_settings["browser"] = self.browser_box.currentData() or ""
         self.accept()
 
     def _change_pw(self):

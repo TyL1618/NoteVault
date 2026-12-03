@@ -135,6 +135,7 @@ class MainWindow(QMainWindow):
         self.locked_lab.setStyleSheet(f"color:{Colors.TEXT_MUTED}; font-size:17px; background:transparent;")
         self.locked_page.body.addWidget(self.locked_lab, 1)
         self.view = NotebookView(vault)
+        self.view.browser_pref = lambda: str(self.settings.get("browser") or "")
         self.view.lockRequested.connect(self.lock_all)
         self.view.toast.connect(self.toast)
         self.stack.addWidget(self.locked_page)
@@ -497,7 +498,8 @@ class MainWindow(QMainWindow):
     def open_settings(self):
         if not self.authenticate("設定", "請先輸入主密碼。"):
             return
-        SettingsDialog(self.vault, vault_dir(), self, cloud=self.cloud).exec()
+        SettingsDialog(self.vault, vault_dir(), self, cloud=self.cloud, app_settings=self.settings).exec()
+        save_settings(self.settings)                # 瀏覽器偏好存在這台電腦的 config.json（不進加密資料、不同步）
 
     # ───────── 雲端同步 ─────────
     def open_cloud(self):

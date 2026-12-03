@@ -28,18 +28,35 @@ KNOWN = {
     "waterfox.exe": ("Waterfox", "-private-window"),
 }
 
-# 預設瀏覽器不支援無痕時的備案（依序嘗試；Edge 是 Windows 內建所以放第一個）
-FALLBACK_PATHS = [
-    r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe",
-    r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe",
-    r"%ProgramFiles%\Google\Chrome\Application\chrome.exe",
-    r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe",
-    r"%LocalAppData%\Google\Chrome\Application\chrome.exe",
-    r"%ProgramFiles%\Mozilla Firefox\firefox.exe",
-    r"%ProgramFiles(x86)%\Mozilla Firefox\firefox.exe",
-    r"%ProgramFiles%\BraveSoftware\Brave-Browser\Application\brave.exe",
-    r"%LocalAppData%\BraveSoftware\Brave-Browser\Application\brave.exe",
-]
+# 常見瀏覽器的安裝位置（依序嘗試）。順序也是「預設瀏覽器不支援無痕時」的備案順序（Edge 是 Windows 內建所以放第一個）
+KNOWN_PATHS = {
+    "msedge.exe": [
+        r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe",
+        r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe",
+    ],
+    "chrome.exe": [
+        r"%ProgramFiles%\Google\Chrome\Application\chrome.exe",
+        r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe",
+        r"%LocalAppData%\Google\Chrome\Application\chrome.exe",
+    ],
+    "firefox.exe": [
+        r"%ProgramFiles%\Mozilla Firefox\firefox.exe",
+        r"%ProgramFiles(x86)%\Mozilla Firefox\firefox.exe",
+    ],
+    "brave.exe": [
+        r"%ProgramFiles%\BraveSoftware\Brave-Browser\Application\brave.exe",
+        r"%LocalAppData%\BraveSoftware\Brave-Browser\Application\brave.exe",
+    ],
+    "vivaldi.exe": [
+        r"%LocalAppData%\Vivaldi\Application\vivaldi.exe",
+        r"%ProgramFiles%\Vivaldi\Application\vivaldi.exe",
+    ],
+    "opera.exe": [
+        r"%LocalAppData%\Programs\Opera\opera.exe",
+        r"%ProgramFiles%\Opera\opera.exe",
+    ],
+}
+FALLBACK_PATHS = [pat for pats in KNOWN_PATHS.values() for pat in pats]
 
 _HTTP = re.compile(r"^https?://\S+$", re.IGNORECASE)
 
@@ -113,6 +130,29 @@ def private_capable(default: Browser | None, exists: Callable[[str], bool] = os.
     return None
 
 
+def find_browser(exe_name: str, default: Browser | None = None,
+                 exists: Callable[[str], bool] = os.path.isfile) -> Browser | None:
+    """找這台電腦上某個瀏覽器（exe_name 如 "chrome.exe"）：先看常見安裝位置，再看預設瀏覽器是不是它（裝在非常規位置時）。"""
+    exe_name = (exe_name or "").lower()
+    for pattern in KNOWN_PATHS.get(exe_name, []):
+        path = os.path.expandvars(pattern)
+        if "%" not in path and exists(path):
+            return browser_for_exe(path)
+    if default is not None and os.path.basename(default.exe).lower() == exe_name and exists(default.exe):
+        return default
+    return None
+
+
+def installed(default: Browser | None = None, exists: Callable[[str], bool] = os.path.isfile) -> list[tuple[str, Browser]]:
+    """這台電腦上找得到的瀏覽器，回傳 [(exe 檔名, Browser)]，給設定頁的下拉選單用。"""
+    out = []
+    for exe_name in KNOWN_PATHS:
+        b = find_browser(exe_name, default, exists)
+        if b is not None:
+            out.append((exe_name, b))
+    return out
+
+
 def safe_url(url: str) -> str | None:
     u = (url or "").strip()
     return u if _HTTP.match(u) else None
@@ -126,25 +166,40 @@ def _launch(args: list[str]) -> None:
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def open_url(url: str, private: bool = False, *, launch: Callable[[list[str]], None] = _launch,
+def open_url(url: str, private: bool = False, *, preferred: str = "", launch: Callable[[list[str]], None] = _launch,
              opener: Callable[[str], object] = webbrowser.open,
              default: Callable[[], Browser | None] = default_browser,
              exists: Callable[[str], bool] = os.path.isfile) -> tuple[bool, str]:
-    """開啟網址。回傳 (成功與否, 要顯示給使用者的一句話)。private=True 用無痕視窗。"""
+    """開啟網址。回傳 (成功與否, 要顯示給使用者的一句話)。private=True 用無痕視窗。
+
+    preferred = 設定裡指定的瀏覽器 exe 檔名（如 "chrome.exe"）；空字串 = 跟隨系統預設。
+    指定的瀏覽器找不到（例如被解除安裝）時，退回跟隨系統預設，並在訊息裡說明。"""
     u = safe_url(url)
     if u is None:
         return False, "只能開啟 http / https 網址"
+    dflt = default()
+    note = ""
+    if preferred:
+        pb = find_browser(preferred, dflt, exists)
+        if pb is not None:
+            return _launch_in(pb, u, private, launch)
+        note = f"（找不到指定的瀏覽器 {browser_for_exe(preferred).name}，改用系統預設）"
     if not private:
         opener(u)
-        return True, "已開啟網站"
-    dflt = default()
+        return True, "已開啟網站" + note
     b = private_capable(dflt, exists)
     if b is None:
         return False, "找不到支援無痕視窗的瀏覽器（Chrome / Edge / Firefox / Brave）"
+    ok, msg = _launch_in(b, u, True, launch)
+    if ok and dflt is not None and dflt.exe.lower() != b.exe.lower():
+        msg = f"已用 {b.name} 無痕開啟（預設瀏覽器 {dflt.name} 不支援無痕）"
+    return ok, msg + note
+
+
+def _launch_in(b: Browser, url: str, private: bool, launch: Callable[[list[str]], None]) -> tuple[bool, str]:
+    args = [b.exe, b.flag, url] if private and b.flag else [b.exe, url]
     try:
-        launch([b.exe, b.flag, u])
+        launch(args)
     except OSError as e:
         return False, f"無法啟動 {b.name}：{e}"
-    if dflt is not None and dflt.exe.lower() != b.exe.lower():
-        return True, f"已用 {b.name} 無痕開啟（預設瀏覽器 {dflt.name} 不支援無痕）"
-    return True, f"已用 {b.name} 無痕開啟"
+    return True, f"已用 {b.name} 無痕開啟" if private and b.flag else f"已用 {b.name} 開啟網站"

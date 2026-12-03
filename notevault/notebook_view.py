@@ -1,4 +1,4 @@
-"""筆記本內容頁：網址清單（依主網域排序）+ 預覽，以及純文字筆記。"""
+"""筆記本內容頁：網址清單（依主網域排序）+ 預覽、購物 / 待辦清單，以及純文字筆記。"""
 from __future__ import annotations
 
 import time
@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMenu,
                              QSplitter, QStackedWidget, QVBoxLayout, QWidget)
 
 from notevault import browser, urltools
+from notevault.checklist import ChecklistPage, is_item
 from notevault.dialogs import BulkDialog, EntryDialog, confirm
 from notevault.fx import Panel
 from notevault.theme import Colors
@@ -28,6 +29,7 @@ class NotebookView(Panel):
     def __init__(self, vault: Vault, parent=None):
         super().__init__("", parent, margins=(18, 14, 18, 14))
         self.vault = vault
+        self.browser_pref = lambda: ""             # 回傳設定裡指定的瀏覽器 exe 檔名（"" = 跟隨系統預設）；由 MainWindow 接上
         self.nb_id: str | None = None
         self.data: dict = Vault.empty_content()
         self._dirty = False
@@ -68,14 +70,17 @@ class NotebookView(Panel):
         bar = QHBoxLayout()
         bar.setSpacing(8)
         self.tab_urls = make_btn("網址", "chip")
+        self.tab_list = make_btn("清單", "chip", "購物清單 / 待辦清單：新增項目、勾選完成")
         self.tab_notes = make_btn("筆記", "chip")
-        for b in (self.tab_urls, self.tab_notes):
+        for b in (self.tab_urls, self.tab_list, self.tab_notes):
             b.setCheckable(True)
             b.setAutoExclusive(True)
         self.tab_urls.setChecked(True)
         self.tab_urls.clicked.connect(lambda: self._set_tab(0))
         self.tab_notes.clicked.connect(lambda: self._set_tab(1))
+        self.tab_list.clicked.connect(lambda: self._set_tab(2))
         bar.addWidget(self.tab_urls)
+        bar.addWidget(self.tab_list)
         bar.addWidget(self.tab_notes)
         bar.addSpacing(10)
         self.search = QLineEdit()
@@ -131,6 +136,10 @@ class NotebookView(Panel):
         self.notes.textChanged.connect(self._on_notes_changed)
         self.pages.addWidget(self.notes)
 
+        self.checklist = ChecklistPage()                 # pages 的第 2 頁（分頁順序是 網址 / 清單 / 筆記，頁碼是 0 / 2 / 1）
+        self.checklist.changed.connect(self._on_checklist_changed)
+        self.pages.addWidget(self.checklist)
+
         self.preview.openClicked.connect(self._open_current)
         self.preview.copyClicked.connect(self._copy_current_url)
         self.preview.editClicked.connect(self._edit_current)
@@ -168,6 +177,8 @@ class NotebookView(Panel):
         self.notes.blockSignals(True)
         self.notes.setPlainText(data.get("notes", ""))
         self.notes.blockSignals(False)
+        self.checklist.set_data(data)
+        self.tab_list.setText(self.checklist.summary())
         self._set_tab(0)
         self.refresh_list()
         self.list.setFocus()
@@ -184,6 +195,8 @@ class NotebookView(Panel):
         self.notes.blockSignals(True)
         self.notes.clear()
         self.notes.blockSignals(False)
+        self.checklist.set_data(None)
+        self.tab_list.setText("清單")
         self.preview.show_empty()
 
     def _mark_dirty(self):
@@ -197,9 +210,15 @@ class NotebookView(Panel):
         self.data["notes"] = self.notes.toPlainText()
         self._mark_dirty()
 
+    def _on_checklist_changed(self):
+        if self.nb_id is None:
+            return
+        self.tab_list.setText(self.checklist.summary())
+        self._mark_dirty()
+
     # ───────── RWD：依目前寬度調整版面 ─────────
     NARROW_W = 760            # 窄於這個寬度：清單在上、預覽在下（上下分割）；寬的時候左右分割
-    COMPACT_W = 640           # 更窄：工具列按鈕改短字
+    COMPACT_W = 700           # 更窄：工具列按鈕改短字、分頁鈕縮小邊距（必須大於「未縮小時的最小寬度」，不然永遠縮不進去）
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -217,6 +236,8 @@ class NotebookView(Panel):
         self.sort_btn.setText(("Z→A" if desc else "A→Z") if compact else ("排序 Z→A" if desc else "排序 A→Z"))
         self.bulk_btn.setText("批次" if compact else "批次貼上")
         self.add_btn.setText("＋ 新增" if compact else "＋ 新增網址")
+        for b in (self.tab_urls, self.tab_list, self.tab_notes):          # 三個分頁鈕：窄視窗縮小邊距，才塞得下
+            b.setStyleSheet("padding: 6px 8px;" if compact else "")
 
     def flush(self):
         """立刻把還沒存的變更寫進加密檔。"""
@@ -237,13 +258,20 @@ class NotebookView(Panel):
         self.pages.setCurrentIndex(i)
         self.tab_urls.setChecked(i == 0)
         self.tab_notes.setChecked(i == 1)
+        self.tab_list.setChecked(i == 2)
         for w in (self.search, self.sort_btn, self.bulk_btn, self.add_btn):
             w.setVisible(i == 0)
         if i == 1:
             self.notes.setFocus()
+        elif i == 2:
+            self.checklist.input.setFocus()
+
+    def _urls(self) -> list[dict]:
+        """網址（不含清單項目）。"""
+        return [e for e in self.data["entries"] if not is_item(e)]
 
     def _sorted_filtered(self) -> list[dict]:
-        entries = list(self.data["entries"])
+        entries = self._urls()
         entries.sort(key=lambda e: urltools.sort_key(e.get("url", "")), reverse=(self.data.get("sort") == "desc"))
         q = self.search.text().strip().lower()
         if q:
@@ -259,7 +287,7 @@ class NotebookView(Panel):
         cur_id = cur_entry["id"] if cur_entry else None
         shown = self._sorted_filtered()
         self.list.set_entries(shown, keep, cur_id)
-        total = len(self.data["entries"])
+        total = len(self._urls())
         self.count_lab.setText(f"共 {total} 個網址" + (f"，符合 {len(shown)} 個" if len(shown) != total else ""))
         self._apply_responsive_layout()          # 排序鈕文字（窄視窗時用短字）
         self._on_selection()
@@ -272,7 +300,7 @@ class NotebookView(Panel):
     def _on_selection(self):
         sel = self.list.selected_entries()
         if not sel:
-            if not self.data["entries"]:
+            if not self._urls():
                 self.preview.show_empty("這本筆記本還沒有網址\n按右上角「＋ 新增網址」")
             else:
                 self.preview.show_empty()
@@ -350,7 +378,7 @@ class NotebookView(Panel):
         dlg = BulkDialog(self)
         if dlg.exec() != dlg.DialogCode.Accepted:
             return
-        have = {e["url"].strip().lower() for e in self.data["entries"]}
+        have = {e.get("url", "").strip().lower() for e in self._urls()}
         added, skipped = [], 0
         for url, memo in dlg.items():
             if url.strip().lower() in have:
@@ -462,7 +490,7 @@ class NotebookView(Panel):
         if not urltools.is_http(e["url"]):
             self.toast.emit("只能開啟 http / https 網址")
             return
-        ok, msg = browser.open_url(urltools.full_url(e["url"]), private)
+        ok, msg = browser.open_url(urltools.full_url(e["url"]), private, preferred=self.browser_pref())
         self.toast.emit(msg)
 
     def _context_menu(self, pos):

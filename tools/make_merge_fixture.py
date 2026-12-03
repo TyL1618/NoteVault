@@ -115,6 +115,21 @@ def main():
     b["entries"][0]["memo"] = "新"; cm.stamp_notebook(legacy, b, T0 + 10)
     add(("舊資料 vs 蓋過章的修改", copy.deepcopy(legacy), b))
 
+    # 清單項目（kind == "item"）：兩邊同時改 → 留較新的，不產生衝突副本（網址才會）
+    item = {"id": "i1", "kind": "item", "text": "牛奶", "done": False, "added": T0 + 50, "url": ""}
+    ibase = copy.deepcopy(base)
+    ibase["entries"].append(item)
+    cm.stamp_notebook(base, ibase, T0 + 60)
+    a, b = sync_to(ibase), sync_to(ibase)
+    next(e for e in a["entries"] if e["id"] == "i1")["done"] = True; cm.stamp_notebook(ibase, a, T0 + 1000)
+    next(e for e in b["entries"] if e["id"] == "i1")["text"] = "牛奶 2 瓶"; cm.stamp_notebook(ibase, b, T0 + 2000)
+    add(("清單項目兩邊都改 → 留較新的、不產生衝突副本", a, b))
+
+    a, b = sync_to(ibase), sync_to(ibase)
+    next(e for e in a["entries"] if e["id"] == "i1")["done"] = True; cm.stamp_notebook(ibase, a, T0 + 1000)
+    b["entries"] = [e for e in b["entries"] if e["id"] != "i1"]; cm.stamp_notebook(ibase, b, T0 + 2000)
+    add(("清單項目 A 勾選、B 刪除（B 看的是舊版）→ 勾選勝過刪除", a, b))
+
     # ── 筆記本：隨機模擬 ──
     for k in range(150):
         a, b = copy.deepcopy(base), copy.deepcopy(base)

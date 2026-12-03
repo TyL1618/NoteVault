@@ -26,6 +26,7 @@ TOMB_KEEP_MS = 180 * DAY_MS
 IGNORED_KEYS = ("u", "p", "meta")          # 比較「內容有沒有變」時忽略（meta 是網站預覽快取，兩台各抓一次不算衝突）
 NOTES_MARK = "\n\n──── 衝突備份（另一台的筆記版本）────\n"
 CONFLICT_TAG = "【衝突備份】"
+ITEM_KIND = "item"                          # entries 裡 kind == "item" 的是「清單」項目（{id, kind, text, done, added}），其餘是網址
 
 
 class VaultMismatch(Exception):
@@ -109,6 +110,7 @@ def merge_notebook(a: dict, b: dict, now: int) -> dict:
             entries.append(copy.deepcopy(newer))
             dup_id = f"{older['id']}~c{_u(older)}" if older is not None else None
             if (older is not None and _content(older) != _content(newer) and _u(newer, "p") < _u(older)
+                    and older.get("kind") != ITEM_KIND         # 清單項目（勾選 / 改字）兩邊同時改：以較新的為準，不生衝突副本
                     and dup_id not in all_ids):                # 備份已存在（或被使用者刪掉了）就不要再生一份
                 dup = copy.deepcopy(older)                     # 兩邊各改了一次 → 留一份衝突備份
                 dup["id"] = dup_id

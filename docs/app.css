@@ -80,6 +80,19 @@ button { cursor: pointer; }
 .entry .m { color: var(--text2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .entry .a { color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .entry input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--accent); }
+/* 網址 / 清單 分頁 */
+.tabs { display: flex; gap: 8px; padding: 0 12px 8px; }
+.chip { background: var(--surface); border: 1px solid var(--border-bright); border-radius: 999px; color: var(--text2); padding: 6px 16px; font-size: 14px; }
+.chip.on { border-color: var(--accent); color: #fff; background: color-mix(in srgb, var(--accent) 18%, transparent); }
+
+/* 清單（購物 / 待辦） */
+.item { display: flex; align-items: center; gap: 12px; padding: 4px 8px 4px 14px; min-height: 48px; border-bottom: 1px solid var(--border); }
+.item input[type=checkbox] { width: 22px; height: 22px; flex: none; accent-color: var(--accent); }
+.item .t { flex: 1; min-width: 0; padding: 10px 0; overflow-wrap: anywhere; cursor: pointer; }
+.item.done .t { color: var(--muted); text-decoration: line-through; }
+.item .x { background: none; border: 0; color: var(--muted); font-size: 16px; padding: 10px 12px; }
+.item .x:hover { color: #ff6b81; }
+.list-foot { border-top: 1px solid var(--border); padding-bottom: calc(10px + var(--safe-b)); }
 .notes { padding: 0 12px 10px; }
 .notes textarea { width: 100%; min-height: 130px; resize: vertical; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
 .notes textarea:focus { border-color: var(--accent); outline: none; }

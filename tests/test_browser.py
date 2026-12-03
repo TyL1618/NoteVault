@@ -67,3 +67,40 @@ def test_launch_error_is_reported_not_raised():
         raise OSError("拒絕存取")
     ok, msg = B.open_url("https://a.com", True, launch=boom, default=lambda: B.browser_for_exe(EDGE))
     assert not ok and "無法啟動 Edge" in msg
+
+
+def test_preferred_browser_used_for_normal_and_private_open():
+    launched, seen = [], []
+    only_chrome = lambda p: p == CHROME
+    ok, msg = B.open_url("https://a.com", False, preferred="chrome.exe", launch=launched.append, opener=seen.append,
+                         default=lambda: B.browser_for_exe(EDGE), exists=only_chrome)
+    assert ok and launched == [[CHROME, "https://a.com"]] and seen == [] and msg == "已用 Chrome 開啟網站"
+    launched.clear()
+    ok, msg = B.open_url("https://a.com", True, preferred="chrome.exe", launch=launched.append,
+                         default=lambda: B.browser_for_exe(EDGE), exists=only_chrome)
+    assert ok and launched == [[CHROME, "--incognito", "https://a.com"]] and msg == "已用 Chrome 無痕開啟"
+
+
+def test_preferred_missing_falls_back_to_system_default_with_note():
+    launched, seen = [], []
+    ok, msg = B.open_url("https://a.com", False, preferred="firefox.exe", launch=launched.append, opener=seen.append,
+                         default=lambda: B.browser_for_exe(EDGE), exists=lambda p: False)
+    assert ok and seen == ["https://a.com"] and launched == [] and "找不到指定的瀏覽器 Firefox" in msg
+    ok, msg = B.open_url("https://a.com", True, preferred="firefox.exe", launch=launched.append,
+                         default=lambda: B.browser_for_exe(EDGE), exists=lambda p: False)
+    assert ok and launched == [[EDGE, "--inprivate", "https://a.com"]] and "找不到指定的瀏覽器" in msg
+
+
+def test_preferred_url_still_validated():
+    launched = []
+    ok, _ = B.open_url("--user-data-dir=x", False, preferred="chrome.exe", launch=launched.append,
+                       default=lambda: None, exists=lambda p: True)
+    assert not ok and launched == []
+
+
+def test_installed_lists_found_browsers_and_default_in_odd_location():
+    odd = r"D:\Portable\chrome.exe"
+    dflt = B.browser_for_exe(odd)
+    names = [e for e, _ in B.installed(dflt, exists=lambda p: p == odd)]
+    assert names == ["chrome.exe"]
+    assert B.installed(None, exists=lambda p: False) == []
