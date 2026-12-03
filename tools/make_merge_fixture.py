@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-import cloudmerge as cm  # noqa: E402
+from notevault import cloudmerge as cm  # noqa: E402
 
 NOW = 1_800_000_000_000
 T0 = NOW - 10_000_000

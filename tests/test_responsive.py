@@ -9,8 +9,8 @@ from PyQt6.QtCore import QRectF, Qt
 from PyQt6.QtGui import QColor, QPixmap
 from PyQt6.QtWidgets import QApplication
 
-import widgets
-from vault import Vault
+from notevault import widgets
+from notevault.vault import Vault
 
 LONG_URL = ("https://3catslave.com/2016/10/27/%E5%8D%97%E6%96%B9%E5%9B%9B%E8%B3%A4%E5%AE%A2-%E4%B8%AD%E6%96%87%E9%85%8D"
             "%E9%9F%B3%E7%89%88%E7%AC%AC%E4%B8%80%E5%AD%A3/comment-page-1/#comments")
@@ -127,9 +127,9 @@ def test_buttons_reflow_when_panel_resized(qapp):
 
 
 def test_notebook_view_switches_to_vertical_split_when_narrow(qapp, tmp_path, monkeypatch):
-    import settings
+    from notevault import settings
     monkeypatch.setattr(settings, "user_data_dir", lambda: tmp_path)
-    from notebook_view import NotebookView
+    from notevault.notebook_view import NotebookView
     v = Vault(tmp_path / "v")
     v.create("pass-1234")
     view = NotebookView(v)
@@ -151,9 +151,9 @@ def test_notebook_view_switches_to_vertical_split_when_narrow(qapp, tmp_path, mo
 
 
 def test_main_window_left_panel_scales_with_width(qapp, tmp_path, monkeypatch):
-    import settings
+    from notevault import settings
     monkeypatch.setattr(settings, "user_data_dir", lambda: tmp_path)
-    import main
+    from notevault import app as main
     monkeypatch.setattr(main, "save_settings", lambda s: None)
     v = Vault(tmp_path / "v")
     v.create("pass-1234")
@@ -174,9 +174,9 @@ def test_main_window_left_panel_scales_with_width(qapp, tmp_path, monkeypatch):
 
 def test_resizing_window_does_not_cause_layout_oscillation(qapp, tmp_path, monkeypatch):
     """拖動視窗大小時，版面調整不能互相觸發（寬度剛好卡在門檻附近時不能一直在「左右 / 上下分割」之間來回）。"""
-    import settings
+    from notevault import settings
     monkeypatch.setattr(settings, "user_data_dir", lambda: tmp_path)
-    import main
+    from notevault import app as main
     monkeypatch.setattr(main, "save_settings", lambda s: None)
     v = Vault(tmp_path / "v")
     v.create("pass-1234")
@@ -218,9 +218,9 @@ def test_resizing_window_does_not_cause_layout_oscillation(qapp, tmp_path, monke
 @pytest.mark.parametrize("ww,wh", [(760, 520), (800, 560), (1000, 640), (1280, 760), (1920, 1040)])
 def test_toolbar_and_preview_fit_without_overlap_at_any_window_size(qapp, tmp_path, monkeypatch, ww, wh):
     """最小視窗（760x520）到大螢幕：工具列的每個元件都在可視範圍內、彼此不重疊；預覽的按鈕完整可見。"""
-    import settings
+    from notevault import settings
     monkeypatch.setattr(settings, "user_data_dir", lambda: tmp_path)
-    import main
+    from notevault import app as main
     monkeypatch.setattr(main, "save_settings", lambda s: None)
     v = Vault(tmp_path / "v")
     v.create("pass-1234")

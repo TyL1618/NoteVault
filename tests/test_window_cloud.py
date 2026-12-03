@@ -7,10 +7,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PyQt6.QtWidgets import QApplication
 
-import cloudsync
-import settings
+from notevault import cloudsync
+from notevault import settings
 from test_cloudsync import PW, FakeSupabase, entry
-from vault import Vault
+from notevault.vault import Vault
 
 
 @pytest.fixture(scope="module")
@@ -31,7 +31,7 @@ def win(qapp, monkeypatch, tmp_path):
     v = Vault(tmp_path / "vault")
     v.create(PW)
     v.lock()
-    import main
+    from notevault import app as main
     monkeypatch.setattr(main, "save_settings", lambda s: None)
     w = main.MainWindow(v)
     monkeypatch.setattr(w, "authenticate", lambda *a, **k: (v.unlock(PW), True)[1])
@@ -63,7 +63,7 @@ def test_vault_change_notifies(win):
 
 
 def test_reload_after_sync_refreshes_list_and_open_notebook(win):
-    import cloudmerge
+    from notevault import cloudmerge
     win.new_notebook()
     item = win.nb_list.item(0)
     nb = item.data(0x0100)
@@ -99,7 +99,7 @@ def test_reload_after_sync_when_open_notebook_deleted_elsewhere(win):
 def test_end_to_end_two_machines_over_http(qapp, monkeypatch, tmp_path, cloud):
     """機器 A 建立並上傳 → 機器 B（新電腦，視窗）登入後下載 → 解鎖看得到內容。"""
     monkeypatch.setattr(settings, "user_data_dir", lambda: tmp_path)
-    import main
+    from notevault import app as main
     monkeypatch.setattr(main, "save_settings", lambda s: None)
 
     va = Vault(tmp_path / "A")

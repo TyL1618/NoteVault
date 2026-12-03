@@ -8,10 +8,10 @@ from pathlib import Path
 from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import QApplication, QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMessageBox
 
-import cloudsync
-from dialogs import PasswordEdit, _Base, _btn, _hint, _title, confirm
-from theme import Colors
-from vault import Vault
+from notevault import cloudsync
+from notevault.dialogs import PasswordEdit, _Base, _btn, _hint, _title, confirm
+from notevault.theme import Colors
+from notevault.vault import Vault
 
 STATUS_TEXT = {"off": "未登入雲端", "saving": "同步中…", "saved": "已同步", "offline": "離線", "error": "同步錯誤",
                "mismatch": "雲端是不同的密碼庫", "needunlock": "待解鎖後合併"}

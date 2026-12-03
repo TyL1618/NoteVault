@@ -22,16 +22,17 @@
 ## 2. 檔案結構
 | 檔案 | 用途 |
 |---|---|
-| `main.py` | 進入點 + `MainWindow`（左側清單、開啟 / 鎖定 / 刪除流程、單一執行個體 `QLockFile`、excepthook 寫 `notevault_error.log`） |
-| `vault.py` | **加密儲存層（不依賴 Qt）**：金鑰包裝、密碼 / 救援碼流程、筆記本清單、密文讀寫、`.bak` 備援、原子寫檔 |
-| `notebook_view.py` | 右側筆記本頁：網址清單 / 搜尋 / 排序 / 增刪改 / 多選複製 / 預覽抓取排程 / 筆記 / 防抖自動儲存（700 ms） |
-| `widgets.py` | `EntryList` + `EntryDelegate`（自繪列：網址在上、備註在下、帳號列）、`PreviewPanel`、`ThumbLabel`、`PreviewTask`（QRunnable） |
-| `dialogs.py` | 設定主密碼、救援碼顯示、驗證、忘記密碼、網址編輯、批次貼上、變更密碼、設定 |
-| `urltools.py` | `full_url` / `sort_key`（主網域→尾碼→子網域→路徑）/ `split_domain`（含 `com.tw`、`co.uk` 二級尾碼）/ `parse_bulk` |
-| `preview.py` | 抓 title / og:* / favicon（只 http/https、512 KB 上限、8 秒逾時） |
-| `winstyle.py` | 系統標題列配色（DWM：`DWMWA_CAPTION_COLOR` / `TEXT_COLOR` / `BORDER_COLOR` + 深色模式）；`TitleBarStyler` 裝在 QApplication，每個頂層視窗 Show 時套用。只改顏色，版面與系統行為不動；Win10 / 舊版 Win11 會被系統忽略 |
-| `theme.py` `fx.py` | 色盤 + QSS、手繪玻璃 `Panel`（靜態快取，無持續動畫） |
-| `version.py` `app_paths.py` `settings.py` | 版號；路徑（`vault_dir()` 一律 `%AppData%\NoteVault\`，`NOTEVAULT_DATA` 可覆蓋）；視窗位置等 `config.json` |
+| `main.py` | 極薄的進入點（開發 `python main.py`、PyInstaller 入口），只呼叫 `notevault.app.main()` |
+| `notevault/app.py` | `MainWindow`（左側清單、開啟 / 鎖定 / 刪除流程、單一執行個體 `QLockFile`、excepthook 寫 `notevault_error.log`） |
+| `notevault/vault.py` | **加密儲存層（不依賴 Qt）**：金鑰包裝、密碼 / 救援碼流程、筆記本清單、密文讀寫、`.bak` 備援、原子寫檔 |
+| `notevault/notebook_view.py` | 右側筆記本頁：網址清單 / 搜尋 / 排序 / 增刪改 / 多選複製 / 預覽抓取排程 / 筆記 / 防抖自動儲存（700 ms） |
+| `notevault/widgets.py` | `EntryList` + `EntryDelegate`（自繪列：網址在上、備註在下、帳號列）、`PreviewPanel`、`ThumbLabel`、`PreviewTask`（QRunnable） |
+| `notevault/dialogs.py` | 設定主密碼、救援碼顯示、驗證、忘記密碼、網址編輯、批次貼上、變更密碼、設定 |
+| `notevault/urltools.py` | `full_url` / `sort_key`（主網域→尾碼→子網域→路徑）/ `split_domain`（含 `com.tw`、`co.uk` 二級尾碼）/ `parse_bulk` |
+| `notevault/preview.py` | 抓 title / og:* / favicon（只 http/https、512 KB 上限、8 秒逾時） |
+| `notevault/winstyle.py` | 系統標題列配色（DWM：`DWMWA_CAPTION_COLOR` / `TEXT_COLOR` / `BORDER_COLOR` + 深色模式）；`TitleBarStyler` 裝在 QApplication，每個頂層視窗 Show 時套用。只改顏色，版面與系統行為不動；Win10 / 舊版 Win11 會被系統忽略 |
+| `notevault/theme.py` `notevault/fx.py` | 色盤 + QSS、手繪玻璃 `Panel`（靜態快取，無持續動畫） |
+| `version.py` `notevault/app_paths.py` `notevault/settings.py` | 版號；路徑（`vault_dir()` 一律 `%AppData%\NoteVault\`，`NOTEVAULT_DATA` 可覆蓋）；視窗位置等 `config.json` |
 | `NoteVault.spec` / `build_exe.bat` / `setup_env.bat` / `run_tests.bat` | 打包 / 環境 / 測試 |
 | `tools/make_icon.py` | 產生 icon（深色底 + 霓虹筆記本 + 鎖孔） |
 | `tests/` | `test_vault`（加密）、`test_urltools`、`test_preview`（本機假網站）、`test_window`（GUI 流程）、`test_packaging` / `test_app_paths` |
@@ -48,7 +49,7 @@
 
 ## 5. Icon（三處都要生效）
 1. exe 檔案：spec 的 `EXE(icon='icon.ico')`
-2. 視窗左上角 / Alt-Tab：`main.py` 讀 `resource_path('icon.ico')`；spec 的 `datas` 附進包裡
+2. 視窗左上角 / Alt-Tab：`notevault/app.py` 讀 `resource_path('icon.ico')`；spec 的 `datas` 附進包裡
 3. 工作列：`main()` 在建立任何視窗前呼叫 `SetCurrentProcessExplicitAppUserModelID(APP_ID)`
 - 改圖：編輯 `tools/make_icon.py`，執行後提交 `icon.ico` / `icon.png`。
 
@@ -80,7 +81,7 @@
 - 標題列目前是「做法 A」（只改色）。若要完全自繪（把按鈕放進標題列），需 frameless + 處理 `WM_NCHITTEST` 才能保留拖曳 / 貼邊分割 / 縮放，工作量大，尚未做。
 
 ## 9. 變更紀錄
-- 2026-12-03 v0.3.3：**桌面版登入對話框加「註冊新帳號」**（`CloudLoginDialog` 右下角切換，註冊模式多一欄確認密碼；`cloudsync.SupabaseClient.sign_up` 呼叫 `/auth/v1/signup`）。用途：家裡 / 手機用個人帳號、公司電腦用另一個獨立帳號（雲端資料表靠 `auth.uid()` 隔離，帳號之間互看不到）。三種結果：專案沒要求驗證信箱 → 註冊後直接登入；要求驗證 → 拋 `ConfirmNeeded`，提示去信箱點連結再回來登入（重複註冊時 Supabase 會回沒有 `identities` 的假使用者，已當成「已註冊」處理）；專案關閉公開註冊 → 拋 `SignupClosed`，介面說明要去 Supabase 後台暫時開啟「Allow new users to sign up」或直接 Users → Add user。**⚠ 與下面 §10 的「關閉公開註冊」取捨：預設仍是關閉，註冊功能只在你暫時開啟後才會成功；註冊完請關回去**（同專案還有 WealthMatrix / VaultMe / WorkPulse，開著等於任何人拿公開金鑰都能建帳號）。「從雲端還原」的登入框不提供註冊。測試：`tests/test_cloudui_register.py`、`tests/test_cloudsync.py` 的 sign_up 三組。PWA 尚未加註冊。
+- 2026-12-03 v0.3.3：**桌面版登入對話框加「註冊新帳號」**（`CloudLoginDialog` 右下角切換，註冊模式多一欄確認密碼；`cloudsync.SupabaseClient.sign_up` 呼叫 `/auth/v1/signup`）。用途：家裡 / 手機用個人帳號、公司電腦用另一個獨立帳號（雲端資料表靠 `auth.uid()` 隔離，帳號之間互看不到）。三種結果：專案沒要求驗證信箱 → 註冊後直接登入；要求驗證 → 拋 `ConfirmNeeded`，提示去信箱點連結再回來登入（重複註冊時 Supabase 會回沒有 `identities` 的假使用者，已當成「已註冊」處理）；專案關閉公開註冊 → 拋 `SignupClosed`，介面說明要去 Supabase 後台暫時開啟「Allow new users to sign up」或直接 Users → Add user。**⚠ 與下面 §10 的「關閉公開註冊」取捨：預設仍是關閉，註冊功能只在你暫時開啟後才會成功；註冊完請關回去**（同專案還有 WealthMatrix / VaultMe / WorkPulse，開著等於任何人拿公開金鑰都能建帳號）。「從雲端還原」的登入框不提供註冊。測試：`tests/test_cloudui_register.py`、`tests/test_cloudsync.py` 的 sign_up 三組。PWA 尚未加註冊。 **同版另外整理專案結構：根目錄 15 個 .py 全進 `notevault/` 套件（`main.py` 的主視窗搬到 `notevault/app.py`，根目錄 `main.py` 變成薄進入點；`version.py` 留在根目錄供 bat 讀取；`app_paths._ROOT` 改為套件的上一層）。**
 - 2026-12-02 v0.3.2：**桌面版自適應版面（RWD）**。(1) 縮圖區 `ThumbLabel` 不再固定 180px 高，改成高度跟寬度走（16:9，夾在 96~240px），圖片等比縮放、水平垂直置中、絕不裁切（`fit_rect`；小圖最多放大 2 倍）；沒圖時的字母圓章也依區域縮放。(2) 預覽面板的文字改用 `AutoText`（唯讀 QTextEdit，`WrapAtWordBoundaryOrAnywhere`，高度依寬度計算、最小寬度≈0），長網址會斷行、不再把面板撐寬而被切掉；內容區關掉水平捲軸，一律縮到面板寬度。(3) 六顆操作按鈕改 `ResponsiveButtons`：依面板寬度排成 6 / 3 / 2 / 1 欄（只挑能排滿每一排的約數），並**固定在預覽面板底部、不跟著內容捲動**，永遠完整可見。(4) `NotebookView`：寬度 < 760 改上下分割（清單在上、預覽在下），< 640 工具列按鈕改短字。(5) `MainWindow`：最小視窗 980x560 → 760x520，左邊清單寬度 ≈ 視窗 23%（210~320）；窄視窗工具列按鈕改短字，確保最小視窗下不重疊。另修：`LockPage._submit` 不再呼叫 `processEvents()`（會連帶處理別的事件、重入，曾讓整套測試卡死），改成只重畫按鈕。測試：`tests/test_responsive.py`（縮圖置中不裁切 36 組、長網址斷行、六種寬度下按鈕 / 內容不溢出、分割方向切換、掃過所有視窗寬度不會來回抖動、760~1920 寬度下工具列與按鈕不重疊）。
 - 2026-12-02 v0.3.1：桌面版**啟動時整頁鎖定畫面**（`dialogs.LockPage`，中央 `cstack` 第 1 頁；`MainWindow.startup_unlock` 在 `show()` 之前蓋上，主畫面連一格都不會閃）。設定 `stay_unlocked` 開著（預設）時：啟動 / 按「鎖定」/ Ctrl+L 都顯示鎖定畫面，**看不到筆記本清單、沒有「取消」可繞過**，只能 解鎖 / 忘記密碼（救援碼，含清空重來）/ 離開程式；輸入一次主密碼後整次執行開筆記本不再詢問。關掉該設定則回到「雙擊筆記本才問、清單可見」。v0.3.0 曾是「雙擊才問」，後來的第一版 v0.3.1 又只是彈出視窗（取消後主畫面照樣可用），都不符期望。測試：`tests/test_window.py` 新增 3 項（鎖定畫面遮住主畫面、無法繞過、手動鎖定 / 設定關閉）。
 - 2026-12-02 v0.3.0：**不用每次輸入密碼 + PWA 全螢幕 + PWA 指紋 / PIN 解鎖**。桌面版新增設定 `stay_unlocked`（預設開，輸入一次主密碼後直到關閉 / 鎖定都不再問）；PWA `manifest.json` 改 `display: fullscreen`（`display_override` fullscreen → standalone → minimal-ui，同 VaultMe）；PWA 新增 `nvlock.js`：開啟 App 先用指紋（WebAuthn PRF）或 6 位數備援 PIN 解鎖，詳見 §10.7。`sw.js` CACHE → `nv-v2`。
@@ -104,10 +105,10 @@
 ### 10.2 檔案
 | 檔案 | 用途 |
 |---|---|
-| `cloudmerge.py` ↔ `docs/nvmerge.js` | **無狀態合併**（純函式，兩份行為必須完全一致）：`stamp_notebook`（蓋時間戳）/ `merge_notebook` / `merge_index` |
-| `cloudsync.py` ↔ `docs/nvsync.js` | 同步引擎（同一個演算法）：Python 用 `urllib` 直接呼叫 Supabase REST/Auth（零新套件）；JS 用注入的 transport |
-| `cloudui.py` | 桌面版：背景同步控制器（防抖 1.5 秒、每 5 分鐘、背景執行緒）、登入 / 狀態對話框、衝突選擇、新電腦「從雲端還原」 |
-| `vault.py` ↔ `docs/nvvault.js` | 加密儲存層；Python 版新增同步用低階介面（`sync_index` / `apply_index` / `adopt_index` / `read_blob` / `write_blob` / `merge_remote_blob`），所有公開方法用 `RLock`（同步在背景執行緒） |
+| `notevault/cloudmerge.py` ↔ `docs/nvmerge.js` | **無狀態合併**（純函式，兩份行為必須完全一致）：`stamp_notebook`（蓋時間戳）/ `merge_notebook` / `merge_index` |
+| `notevault/cloudsync.py` ↔ `docs/nvsync.js` | 同步引擎（同一個演算法）：Python 用 `urllib` 直接呼叫 Supabase REST/Auth（零新套件）；JS 用注入的 transport |
+| `notevault/cloudui.py` | 桌面版：背景同步控制器（防抖 1.5 秒、每 5 分鐘、背景執行緒）、登入 / 狀態對話框、衝突選擇、新電腦「從雲端還原」 |
+| `notevault/vault.py` ↔ `docs/nvvault.js` | 加密儲存層；Python 版新增同步用低階介面（`sync_index` / `apply_index` / `adopt_index` / `read_blob` / `write_blob` / `merge_remote_blob`），所有公開方法用 `RLock`（同步在背景執行緒） |
 | `docs/nvcrypto.js` `nvurl.js` `nvcloud.js` `app.js` `app.css` `index.html` `sw.js` `manifest.json` | PWA：加密原語 / 網址排序（同 `urltools.py`）/ Supabase 傳輸 + IndexedDB / 介面 / 離線快取 |
 | `tests/fixtures/merge_cases.json` `tools/make_merge_fixture.py` | Python 產生、兩邊共用的合併測試資料（173 組，含隨機模擬；改合併規則才重跑） |
 | `tests/fixtures/compat/` `tools/make_compat_fixture.py` | 桌面版產生的**測試用**假密碼庫（密碼 `test-password-123`，不是真資料）＋ scrypt 標準答案 |

@@ -6,9 +6,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
 
-import cloudui
+from notevault import cloudui
 from test_cloudsync import PW, FakeSupabase
-from vault import Vault
+from notevault.vault import Vault
 
 
 @pytest.fixture(scope="module")

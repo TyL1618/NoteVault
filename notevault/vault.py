@@ -28,7 +28,7 @@ from pathlib import Path
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-import cloudmerge
+from notevault import cloudmerge
 
 INDEX_NAME = "vault.json"
 FORMAT_VERSION = 1

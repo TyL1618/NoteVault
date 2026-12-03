@@ -12,9 +12,9 @@ from PyQt6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QListWidg
                              QScrollArea, QSizePolicy, QStackedWidget, QStyle, QStyledItemDelegate, QTextEdit,
                              QVBoxLayout, QWidget)
 
-import preview
-import urltools
-from theme import Colors, Fonts
+from notevault import preview
+from notevault import urltools
+from notevault.theme import Colors, Fonts
 
 ENTRY_ROLE = Qt.ItemDataRole.UserRole
 

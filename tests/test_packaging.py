@@ -89,7 +89,7 @@ def test_gitignore_keeps_spec_and_ignores_venv():
 
 
 def test_main_sets_all_three_icon_places():
-    main = read("main.py")
+    main = read("notevault/app.py")
     assert "SetCurrentProcessExplicitAppUserModelID" in main, "工作列圖示要設 AppUserModelID"
     assert "app_paths" in main and "resource_path" in main
     assert ("setWindowIcon" in main) or ("iconbitmap" in main), "視窗左上角圖示"
@@ -100,5 +100,5 @@ def test_main_sets_all_three_icon_places():
 
 
 def test_user_data_not_next_to_exe():
-    paths = read("app_paths.py")
+    paths = read("notevault/app_paths.py")
     assert "APPDATA" in paths

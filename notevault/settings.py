@@ -3,7 +3,7 @@ import json
 import shutil
 from pathlib import Path
 
-from app_paths import exe_dir, is_frozen, user_data_dir
+from notevault.app_paths import exe_dir, is_frozen, user_data_dir
 
 CONFIG_NAME = "config.json"
 

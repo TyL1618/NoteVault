@@ -1,4 +1,4 @@
-import winstyle
+from notevault import winstyle
 
 
 def test_colorref_is_bgr():

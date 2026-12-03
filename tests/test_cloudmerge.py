@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-import cloudmerge as cm
+from notevault import cloudmerge as cm
 
 CASES = json.loads((Path(__file__).parent / "fixtures" / "merge_cases.json").read_text(encoding="utf-8"))
 NOW = 1_800_000_000_000

@@ -20,8 +20,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-import cloudmerge
-from vault import Vault, VaultError
+from notevault import cloudmerge
+from notevault.vault import Vault, VaultError
 
 # 與 WealthMatrix / VaultMe / WorkPulse 同一個 Supabase 專案（公開金鑰；資料靠資料表的 RLS 保護，見 tools/notevault_cloud.sql）
 SUPABASE_URL = "https://glbvqhfjqjsnboqkvgjg.supabase.co"

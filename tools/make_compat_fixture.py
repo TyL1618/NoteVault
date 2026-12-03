@@ -15,7 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from vault import Vault  # noqa: E402
+from notevault.vault import Vault  # noqa: E402
 
 OUT = ROOT / "tests" / "fixtures" / "compat"
 

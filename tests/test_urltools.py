@@ -1,4 +1,4 @@
-import urltools as u
+from notevault import urltools as u
 
 
 def sorted_urls(urls, reverse=False):

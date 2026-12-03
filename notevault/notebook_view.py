@@ -10,12 +10,12 @@ from PyQt6.QtGui import QGuiApplication, QKeySequence, QPixmap, QShortcut
 from PyQt6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QPlainTextEdit,
                              QSplitter, QStackedWidget, QVBoxLayout, QWidget)
 
-import urltools
-from dialogs import BulkDialog, EntryDialog, confirm
-from fx import Panel
-from theme import Colors
-from vault import Vault, VaultError
-from widgets import (IMAGE_FILTER, EntryList, PreviewPanel, PreviewTask, clipboard_image, load_image_file,
+from notevault import urltools
+from notevault.dialogs import BulkDialog, EntryDialog, confirm
+from notevault.fx import Panel
+from notevault.theme import Colors
+from notevault.vault import Vault, VaultError
+from notevault.widgets import (IMAGE_FILTER, EntryList, PreviewPanel, PreviewTask, clipboard_image, load_image_file,
                      make_btn, make_icon_b64, make_thumb_b64, new_preview_signals, thumb_pixmap)
 
 SAVE_DELAY_MS = 700

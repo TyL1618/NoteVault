@@ -10,7 +10,7 @@ import sys
 from PyQt6.QtCore import QEvent, QObject
 from PyQt6.QtWidgets import QMainWindow, QWidget
 
-from theme import Colors
+from notevault.theme import Colors
 
 DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 DWMWA_BORDER_COLOR = 34

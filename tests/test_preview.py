@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-import preview
+from notevault import preview
 
 PAGE = """<!doctype html><html><head><meta charset="utf-8">
 <title>fallback title</title>

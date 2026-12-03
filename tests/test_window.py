@@ -9,8 +9,8 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QGuiApplication
 from PyQt6.QtWidgets import QApplication
 
-import settings
-from vault import Vault
+from notevault import settings
+from notevault.vault import Vault
 from version import APP_VERSION
 
 
@@ -26,7 +26,7 @@ def win(qapp, monkeypatch, tmp_path):
     v.create("pass-1234")
     v.set_setting("stay_unlocked", False)        # 舊的「每次都問 / 刪完就鎖」行為由這份 fixture 測；新預設另有測試
     v.lock()
-    import main
+    from notevault import app as main
     monkeypatch.setattr(main, "save_settings", lambda s: None)
     w = main.MainWindow(v)
     # 不彈密碼視窗：直接模擬「驗證成功」
@@ -88,7 +88,7 @@ def test_notebook_flow(win):
 
 def _fake_auth(win, monkeypatch):
     """用假的 AuthDialog 取代真的密碼視窗，並記錄被叫出幾次。"""
-    import main
+    from notevault import app as main
     calls = []
 
     class FakeAuth:
@@ -106,7 +106,7 @@ def _fake_auth(win, monkeypatch):
 
 
 def test_delete_notebook_does_not_resurrect(win, monkeypatch):
-    import main
+    from notevault import app as main
     monkeypatch.setattr(main, "confirm", lambda *a, **k: True)
     win.new_notebook()
     item = win.nb_list.item(0)
@@ -123,7 +123,7 @@ def test_delete_notebook_does_not_resurrect(win, monkeypatch):
 
 def test_opened_mark_vs_selection(win):
     """右邊開著 A；左邊點選 C -> A 仍標「開啟中」，C 是一般點選高亮。"""
-    from widgets import OPEN_ROLE
+    from notevault.widgets import OPEN_ROLE
     for _ in range(3):
         win.new_notebook()
     a, b, c = (win.nb_list.item(i) for i in range(3))
@@ -163,7 +163,7 @@ def test_click_elsewhere_clears_selection_but_keeps_current(win):
 
 def test_custom_thumb_roundtrip_and_priority(win):
     from PyQt6.QtGui import QColor, QImage
-    import widgets
+    from notevault import widgets
     img = QImage(1600, 900, QImage.Format.Format_ARGB32)
     img.fill(QColor("#ff2d78"))
     b64 = widgets.make_thumb_b64(img)
@@ -194,7 +194,7 @@ def test_custom_thumb_roundtrip_and_priority(win):
 
 def test_edit_entry_persists(win, monkeypatch):
     """回歸：編輯網址一定要改到真正的資料（曾經因為清單項目存的是 dict 複本而存不進去）。"""
-    import notebook_view
+    from notevault import notebook_view
     win.new_notebook()
     win._open_item(win.nb_list.item(0))
     v = win.view
@@ -218,7 +218,7 @@ def test_edit_entry_persists(win, monkeypatch):
 
 
 def test_notebook_color_and_search(win):
-    from widgets import COLOR_ROLE
+    from notevault.widgets import COLOR_ROLE
     for name in ("影視", "旅遊", "工作影片"):
         win.new_notebook()
         win.nb_list.item(win.nb_list.count() - 1).setText(name)       # 觸發改名
@@ -253,7 +253,7 @@ def _make_notebooks(win, names, with_content=True):
 
 
 def test_multi_delete_asks_password_once_then_grace(win, monkeypatch):
-    import main
+    from notevault import app as main
     monkeypatch.setattr(main, "confirm", lambda *a, **k: True)
     calls = _fake_auth(win, monkeypatch)
     ids = _make_notebooks(win, ["A", "B", "C", "D", "E"])
@@ -281,7 +281,7 @@ def test_multi_delete_asks_password_once_then_grace(win, monkeypatch):
 
 def test_stay_unlocked_asks_password_only_once(win, monkeypatch):
     """預設（stay_unlocked）：輸入一次主密碼後，開別本、刪除都不再問，金鑰也不會被刪除流程鎖掉。"""
-    import main
+    from notevault import app as main
     monkeypatch.setattr(main, "confirm", lambda *a, **k: True)
     del win.authenticate                                 # 還原 fixture 對 authenticate 的假替換（回到真的類別方法）
     win.vault.set_setting("stay_unlocked", True)
@@ -357,7 +357,7 @@ def test_manual_lock_shows_lockscreen_and_setting_off_does_not(win):
     assert win.startup_unlock() is False and win.cstack.currentIndex() == 0
 
 def test_delete_empty_notebook_needs_no_password(win, monkeypatch):
-    import main
+    from notevault import app as main
     seen = {}
     monkeypatch.setattr(main, "confirm", lambda parent, title, msg, *a, **k: (seen.setdefault("msg", msg), True)[1])
     calls = _fake_auth(win, monkeypatch)
@@ -369,7 +369,7 @@ def test_delete_empty_notebook_needs_no_password(win, monkeypatch):
 
 
 def test_delete_cancelled_keeps_everything(win, monkeypatch):
-    import main
+    from notevault import app as main
     monkeypatch.setattr(main, "confirm", lambda *a, **k: False)
     _fake_auth(win, monkeypatch)
     ids = _make_notebooks(win, ["A", "B"])

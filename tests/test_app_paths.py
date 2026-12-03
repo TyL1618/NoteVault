@@ -2,8 +2,8 @@ import json
 import sys
 from pathlib import Path
 
-import app_paths
-import settings
+from notevault import app_paths
+from notevault import settings
 from version import APP_NAME, APP_VERSION
 
 
@@ -12,7 +12,7 @@ def test_version_is_semver_like():
 
 
 def test_resource_path_dev_mode_points_at_project():
-    assert app_paths.resource_path("icon.ico") == Path(app_paths.__file__).resolve().parent / "icon.ico"
+    assert app_paths.resource_path("icon.ico") == Path(app_paths.__file__).resolve().parent.parent / "icon.ico"
     assert app_paths.resource_path("icon.ico").is_file()
 
 
@@ -23,7 +23,7 @@ def test_resource_path_frozen_uses_meipass(monkeypatch, tmp_path):
 
 
 def test_user_data_dir_dev_mode_is_project_dir():
-    assert app_paths.user_data_dir() == Path(app_paths.__file__).resolve().parent
+    assert app_paths.user_data_dir() == Path(app_paths.__file__).resolve().parent.parent
 
 
 def test_user_data_dir_frozen_is_appdata(monkeypatch, tmp_path):

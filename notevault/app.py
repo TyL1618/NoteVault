@@ -1,0 +1,594 @@
+"""NoteVault 資料夾筆記本 -- 進入點與主視窗（PyQt6）。
+
+左邊是筆記本清單（名稱可隨時改），雙擊要輸入主密碼才能打開；右邊是該筆記本的網址清單 + 預覽 + 筆記。
+
+圖示三處都要生效（全域 CLAUDE.md 規範）：
+  1. exe 檔案本身  -> NoteVault.spec 的 EXE(icon='icon.ico')
+  2. 視窗左上角    -> setWindowIcon(QIcon(resource_path("icon.ico")))
+  3. 工作列        -> main() 在建立任何視窗之前呼叫 SetCurrentProcessExplicitAppUserModelID
+"""
+import base64
+import sys
+import time
+import traceback
+
+from PyQt6.QtCore import QByteArray, QEvent, QLockFile, Qt, QTimer
+from PyQt6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
+from PyQt6.QtWidgets import (QAbstractButton, QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+                             QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton, QStackedWidget, QWidget)
+
+from notevault.app_paths import resource_path, user_data_dir, vault_dir
+from notevault.cloudui import STATUS_COLOR, STATUS_TEXT, CloudController, CloudDialog, first_launch_choice, resolve_mismatch
+from notevault.dialogs import AuthDialog, LockPage, SettingsDialog, SetupDialog, confirm
+from notevault.fx import Panel
+from notevault.notebook_view import NotebookView
+from notevault.settings import load_settings, migrate_legacy_config, save_settings
+from notevault.theme import Colors, stylesheet
+from notevault.vault import NOTEBOOK_PALETTE, Vault, VaultError, notebook_color
+from version import APP_ID, APP_TITLE, APP_VERSION
+from notevault.widgets import COLOR_ROLE, OPEN_ROLE, NotebookDelegate, make_btn
+from notevault.winstyle import TitleBarStyler
+
+NB_ROLE = Qt.ItemDataRole.UserRole
+DELETE_GRACE_SECONDS = 180      # 刪除前驗證一次後，這段時間內連續刪除不用再輸入密碼
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, vault: Vault):
+        super().__init__()
+        self.vault = vault
+        self.setWindowTitle(f"{APP_TITLE} v{APP_VERSION}")
+        self.setWindowIcon(QIcon(str(resource_path("icon.ico"))))
+        self.resize(1280, 760)
+        self.setMinimumSize(760, 520)
+        self.settings = load_settings({})
+        self._last_auth = 0.0           # 上次密碼驗證成功的時間（給「免再輸入 N 分鐘」用）
+        self._delete_ok_until = 0.0     # 刪除驗證的有效期限（連續刪很多本時不用每次輸入密碼）
+        self._open_id: str | None = None
+
+        # 中央是兩頁：0 = 主畫面（筆記本清單 + 內容）、1 = 鎖定畫面（解鎖前蓋住主畫面，不是彈出視窗，沒有「取消」可繞過）
+        self.cstack = QStackedWidget()
+        root = QWidget()
+        self.cstack.addWidget(root)
+        self.lockpage = LockPage(vault)
+        self.lockpage.unlocked.connect(self._on_lockpage_unlocked)
+        self.lockpage.quitRequested.connect(self.close)
+        self.lockpage.wiped.connect(self._on_lockpage_wiped)
+        self.cstack.addWidget(self.lockpage)
+        self.setCentralWidget(self.cstack)
+        lay = QHBoxLayout(root)
+        lay.setContentsMargins(14, 14, 14, 10)
+        lay.setSpacing(14)
+
+        # ── 左：筆記本清單 ──
+        left = Panel("", margins=(14, 14, 14, 12))
+        self.left_panel = left
+        left.setFixedWidth(290)               # 實際寬度由 resizeEvent 依視窗寬度調整（210~320）
+        title_row = QHBoxLayout()
+        logo = QLabel()
+        logo.setPixmap(QIcon(str(resource_path("icon.ico"))).pixmap(30, 30))
+        logo.setStyleSheet("background:transparent;")
+        name = QLabel("筆記本")
+        name.setStyleSheet("font-size:18px; font-weight:bold; background:transparent;")
+        title_row.addWidget(logo)
+        title_row.addWidget(name)
+        title_row.addStretch()
+        gear = make_btn("設定", "ghost", "變更密碼、救援碼、備份")
+        gear.clicked.connect(self.open_settings)
+        title_row.addWidget(gear)
+        left.body.addLayout(title_row)
+
+        self.nb_search = QLineEdit()
+        self.nb_search.setPlaceholderText("搜尋筆記本…")
+        self.nb_search.setClearButtonEnabled(True)
+        self.nb_search.textChanged.connect(self._apply_nb_filter)
+        left.body.addWidget(self.nb_search)
+
+        self.nb_list = QListWidget()
+        self.nb_list.setObjectName("notebooks")
+        self.nb_list.setItemDelegate(NotebookDelegate(self.nb_list))
+        self.nb_list.setMouseTracking(True)
+        self.nb_list.setFrameShape(QFrame.Shape.NoFrame)
+        self.nb_list.setEditTriggers(QListWidget.EditTrigger.NoEditTriggers)
+        self.nb_list.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)   # Ctrl / Shift 多選（可一次刪多本）
+        self.nb_list.setDragDropMode(QListWidget.DragDropMode.InternalMove)
+        self.nb_list.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.nb_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.nb_list.customContextMenuRequested.connect(self._nb_menu)
+        self.nb_list.itemActivated.connect(self._open_item)        # 雙擊 / Enter
+        self.nb_list.itemChanged.connect(self._on_renamed)
+        self.nb_list.model().rowsMoved.connect(self._on_reordered)
+        left.body.addWidget(self.nb_list, 1)
+        tip = QLabel("雙擊開啟（啟動時輸入一次密碼，之後不再詢問）　F2 改名　拖曳排序\nCtrl / Shift + 點擊可多選，一次刪除")
+        tip.setWordWrap(True)
+        tip.setStyleSheet(f"color:{Colors.TEXT_MUTED}; font-size:12px; background:transparent;")
+        left.body.addWidget(tip)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        b_new = make_btn("＋ 新增", "primary")
+        b_new.clicked.connect(self.new_notebook)
+        b_ren = make_btn("改名", "ghost")
+        b_ren.clicked.connect(self.rename_current)
+        b_del = make_btn("刪除", "danger", "刪除選取的筆記本（Ctrl+點擊多選、Shift+點擊連選）")
+        b_del.clicked.connect(self.delete_selected)
+        self.b_del = b_del
+        row.addWidget(b_new, 1)
+        row.addWidget(b_ren)
+        row.addWidget(b_del)
+        left.body.addLayout(row)
+        lay.addWidget(left)
+
+        # ── 右：內容 ──
+        self.stack = QStackedWidget()
+        self.locked_page = Panel("", margins=(30, 30, 30, 30))
+        self.locked_lab = QLabel()
+        self.locked_lab.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.locked_lab.setStyleSheet(f"color:{Colors.TEXT_MUTED}; font-size:17px; background:transparent;")
+        self.locked_page.body.addWidget(self.locked_lab, 1)
+        self.view = NotebookView(vault)
+        self.view.lockRequested.connect(self.lock_all)
+        self.view.toast.connect(self.toast)
+        self.stack.addWidget(self.locked_page)
+        self.stack.addWidget(self.view)
+        lay.addWidget(self.stack, 1)
+
+        # ── 底部提示列 ──
+        self.status = self.statusBar()
+        self.status.setStyleSheet(f"color:{Colors.ACCENT_DIM}; background:transparent; font-size:13px;")
+        self._toast_timer = QTimer(self)
+        self._toast_timer.setSingleShot(True)
+        self._toast_timer.timeout.connect(lambda: self.status.clearMessage())
+
+        # ── 雲端同步（登入後才會動；沒登入完全不連網）──
+        self._mismatch_open = False
+        self.cloud = CloudController(vault, vault.dir, self)        # 用密碼庫自己的資料夾（測試時是暫存資料夾，不會碰真實的雲端登入）
+        self.cloud_btn = QPushButton()
+        self.cloud_btn.setFlat(True)
+        self.cloud_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.cloud_btn.clicked.connect(self.open_cloud)
+        self.status.addPermanentWidget(self.cloud_btn)
+        self.cloud.synced.connect(self._on_synced)
+        self._on_synced(self.cloud.status, self.cloud.text, set())
+        if self.cloud.enabled:
+            QTimer.singleShot(1000, self.cloud.sync_async)
+
+        QShortcut(QKeySequence("F2"), self.nb_list).activated.connect(self.rename_current)
+        QShortcut(QKeySequence("Ctrl+L"), self).activated.connect(self.lock_all)
+
+        self._restore_geometry()
+        self.reload_notebooks()
+        self._show_locked()
+        QApplication.instance().installEventFilter(self)    # 點到清單以外的地方 -> 取消清單的點選高亮
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        w = max(210, min(320, int(self.width() * 0.23)))      # 左邊清單約佔視窗寬度 23%，夾在 210~320 之間
+        if hasattr(self, "left_panel") and self.left_panel.width() != w:
+            self.left_panel.setFixedWidth(w)
+
+    def eventFilter(self, obj, ev):
+        """在主視窗裡按下滑鼠：不是點在某個筆記本上，就取消清單的「點選」高亮。
+        只清選取、不動 currentItem，所以「改名 / 刪除」按鈕仍然知道要作用在哪一本；
+        「開啟中」的粉紅框是另外畫的，不受影響。"""
+        if ev.type() == QEvent.Type.MouseButtonPress and isinstance(obj, QWidget) and obj.window() is self:
+            lst = self.nb_list
+            if obj is lst.viewport():
+                it = lst.itemAt(ev.position().toPoint())
+                plain = not (ev.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier))
+                if it is None:
+                    if plain:
+                        lst.clearSelection()
+                elif not it.isSelected() and plain:
+                    # Qt 的特例：目前項目被取消選取後，再點它自己不會重新選取，這裡明確選回來
+                    lst.setCurrentItem(it)
+            elif obj is not lst and not lst.isAncestorOf(obj) and not isinstance(obj, QAbstractButton):
+                # 按鈕（改名 / 刪除 / 設定…）是在「操作清單」，不算點到別處，否則刪除時選取會跳掉
+                lst.clearSelection()
+        return super().eventFilter(obj, ev)
+
+    # ───────── 小工具 ─────────
+    def toast(self, text: str, ms: int = 3500):
+        self.status.showMessage(text, ms)
+
+    def _restore_geometry(self):
+        g = self.settings.get("geometry")
+        if g:
+            try:
+                self.restoreGeometry(QByteArray(base64.b64decode(g)))
+            except (ValueError, TypeError):
+                pass
+
+    def _show_locked(self):
+        n = self.nb_list.count()
+        if not n:
+            self.locked_lab.setText("還沒有任何筆記本\n\n按左下角「＋ 新增」建立第一本")
+        elif self.vault.unlocked:
+            self.locked_lab.setText("🔓\n\n雙擊左邊的筆記本打開")
+        else:
+            self.locked_lab.setText("🔒\n\n雙擊左邊的筆記本，輸入密碼後打開")
+        self.stack.setCurrentIndex(0)
+
+    # ───────── 筆記本清單 ─────────
+    def reload_notebooks(self, select_id: str | None = None):
+        self.nb_list.blockSignals(True)
+        self.nb_list.clear()
+        for nb in self.vault.notebooks():
+            it = QListWidgetItem(nb["name"])
+            it.setData(NB_ROLE, nb["id"])
+            it.setData(COLOR_ROLE, notebook_color(nb))
+            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsEditable)
+            self.nb_list.addItem(it)
+            if nb["id"] == (select_id or self._open_id):
+                self.nb_list.setCurrentItem(it)
+        self.nb_list.blockSignals(False)
+        self._refresh_open_marks()
+        self._apply_nb_filter()
+
+    def _apply_nb_filter(self, *_):
+        """依搜尋框隱藏不符合的筆記本。篩選時關閉拖曳排序（隱藏的列會讓排序結果難以預期）。"""
+        q = self.nb_search.text().strip().lower()
+        for i in range(self.nb_list.count()):
+            it = self.nb_list.item(i)
+            it.setHidden(bool(q) and q not in it.text().lower())
+        self.nb_list.setDragEnabled(not q)
+        self.nb_list.viewport().update()
+
+    def _refresh_open_marks(self):
+        """把「右邊正在顯示哪一本」標在清單上（粉紅框）。"""
+        for i in range(self.nb_list.count()):
+            it = self.nb_list.item(i)
+            it.setData(OPEN_ROLE, it.data(NB_ROLE) == self._open_id)
+        self.nb_list.viewport().update()
+
+    def _item_for(self, nb_id: str):
+        for i in range(self.nb_list.count()):
+            if self.nb_list.item(i).data(NB_ROLE) == nb_id:
+                return self.nb_list.item(i)
+        return None
+
+    def new_notebook(self):
+        self.nb_search.clear()             # 篩選中新增的話，先清掉篩選，新的一本才看得到
+        nb = self.vault.add_notebook("新筆記本")
+        self.reload_notebooks(nb["id"])
+        it = self._item_for(nb["id"])
+        if it is not None:
+            self.nb_list.setCurrentItem(it)
+            self.nb_list.editItem(it)          # 直接進入改名，輸入完按 Enter
+        self._show_locked_if_idle()
+
+    def _show_locked_if_idle(self):
+        if self._open_id is None:
+            self._show_locked()
+
+    def rename_current(self):
+        it = self.nb_list.currentItem()
+        if it is not None:
+            self.nb_list.editItem(it)
+
+    def _on_renamed(self, item: QListWidgetItem):
+        nb_id = item.data(NB_ROLE)
+        new = item.text().strip()
+        if not new:
+            names = {nb["id"]: nb["name"] for nb in self.vault.notebooks()}
+            self.nb_list.blockSignals(True)
+            item.setText(names.get(nb_id, "筆記本"))
+            self.nb_list.blockSignals(False)
+            return
+        self.vault.rename_notebook(nb_id, new)
+        if nb_id == self._open_id:
+            self.view.set_name(new)
+
+    def set_color(self, item: QListWidgetItem, color: str):
+        self.vault.set_notebook_color(item.data(NB_ROLE), color)
+        item.setData(COLOR_ROLE, color)
+        self.nb_list.viewport().update()
+
+    def _on_reordered(self, *args):
+        QTimer.singleShot(0, self._save_order)
+
+    def _save_order(self):
+        ids = [self.nb_list.item(i).data(NB_ROLE) for i in range(self.nb_list.count())]
+        self.vault.reorder_notebooks(ids)
+
+    def _nb_menu(self, pos):
+        item = self.nb_list.itemAt(pos)
+        m = QMenu(self)
+        if item is None:
+            m.addAction("新增筆記本", self.new_notebook)
+        else:
+            if not item.isSelected():            # 在已多選的項目上按右鍵，要保留多選
+                self.nb_list.setCurrentItem(item)
+            targets = self._selected_items() or [item]
+            multi = len(targets) > 1
+            if not multi:
+                m.addAction("開啟", lambda: self._open_item(item))
+                m.addAction("改名  F2", self.rename_current)
+            cur = item.data(COLOR_ROLE)
+            sub = m.addMenu(f"變更 {len(targets)} 本的顏色" if multi else "變更顏色")
+            for cname, ccode in NOTEBOOK_PALETTE:
+                pm = QPixmap(16, 16)
+                pm.fill(Qt.GlobalColor.transparent)
+                qp = QPainter(pm)
+                qp.setRenderHint(QPainter.RenderHint.Antialiasing)
+                qp.setBrush(QColor(ccode))
+                qp.setPen(Qt.PenStyle.NoPen)
+                qp.drawEllipse(1, 1, 14, 14)
+                qp.end()
+                act = sub.addAction(QIcon(pm), cname + ("（目前）" if ccode == cur else ""))
+                act.triggered.connect(lambda _=False, c=ccode, its=targets: [self.set_color(i, c) for i in its])
+            m.addSeparator()
+            m.addAction(f"刪除選取的 {len(targets)} 本…" if multi else "刪除…", self.delete_selected)
+        m.exec(self.nb_list.viewport().mapToGlobal(pos))
+
+    # ───────── 開啟 / 鎖定 ─────────
+    def _lockscreen_enabled(self) -> bool:
+        """設定「啟動程式時輸入一次主密碼」開著時，鎖定狀態一律顯示整頁鎖定畫面（看不到筆記本清單，也沒有取消可繞過）。"""
+        return self.vault.is_setup and self._stay_unlocked()
+
+    def show_lockscreen(self):
+        self.cstack.setCurrentIndex(1)
+        self.lockpage.reset()
+
+    def startup_unlock(self) -> bool:
+        """啟動時：要解鎖才能看到任何東西 —— 蓋上鎖定畫面（在 show() 之前呼叫，所以主畫面連一格都不會閃出來）。
+        回傳目前是否已解鎖。"""
+        if self._lockscreen_enabled() and not self.vault.unlocked:
+            self.show_lockscreen()
+        return self.vault.unlocked
+
+    def _on_lockpage_unlocked(self):
+        self._last_auth = time.time()
+        self.cstack.setCurrentIndex(0)
+        self.nb_list.setFocus()
+        self._show_locked_if_idle()                    # 右邊的提示換成 🔓
+        self.toast("已解鎖")
+        if self.cloud.status == "needunlock":          # 先前卡在「要金鑰才能合併」的筆記本，現在可以合併了
+            self.cloud.request_sync(300)
+
+    def _on_lockpage_wiped(self):
+        """在鎖定畫面的「忘記密碼」裡選了清空重來：回到第一次設定流程。"""
+        self.cstack.setCurrentIndex(0)
+        self.restart_setup()
+
+    def _stay_unlocked(self) -> bool:
+        """設定「解鎖一次後不再詢問」：輸入過主密碼後，到關閉程式或手動鎖定前都不再問。"""
+        return bool(self.vault.get_setting("stay_unlocked"))
+
+    def _need_auth(self) -> bool:
+        if self._stay_unlocked() and self.vault.unlocked:
+            return False
+        grace = int(self.vault.get_setting("grace_minutes") or 0)
+        return not (grace > 0 and self.vault.unlocked and time.time() - self._last_auth < grace * 60)
+
+    def authenticate(self, title: str, message: str = "") -> bool:
+        if not self._need_auth():
+            return True
+        dlg = AuthDialog(self.vault, title, message, self)
+        ok = dlg.exec() == QDialog.DialogCode.Accepted and self.vault.unlocked
+        if not self.vault.is_setup:          # 在「忘記密碼」裡選了清空重來
+            self.restart_setup()
+            return False
+        if ok:
+            self._last_auth = time.time()
+            if self.cloud.status == "needunlock":      # 解鎖了：把先前卡在「要金鑰才能合併」的筆記本合併掉
+                self.cloud.request_sync(300)
+        return ok
+
+    def _open_item(self, item: QListWidgetItem):
+        nb_id = item.data(NB_ROLE)
+        if nb_id == self._open_id and self.vault.unlocked:
+            return
+        self.view.flush()
+        name = item.text()
+        if not self.authenticate(f"開啟「{name}」", "請輸入主密碼。"):
+            return
+        try:
+            data = self.vault.load_notebook(nb_id)
+        except VaultError as e:
+            QMessageBox.warning(self, "無法開啟", str(e))
+            return
+        self._open_id = nb_id
+        self.view.load(nb_id, name, data)
+        self.stack.setCurrentIndex(1)
+        self.nb_list.setCurrentItem(item)
+        self._refresh_open_marks()
+
+    def lock_all(self):
+        self.view.clear()
+        self.vault.lock()
+        self._open_id = None
+        self._last_auth = 0.0
+        self._delete_ok_until = 0.0
+        self._refresh_open_marks()
+        self._show_locked()
+        if self._lockscreen_enabled():
+            self.show_lockscreen()                     # 鎖定 = 整頁鎖定畫面，看不到筆記本清單
+        self.toast("已鎖定")
+
+    # ───────── 刪除（可多選；驗證一次後 3 分鐘內連續刪除免再輸入）─────────
+    def _selected_items(self) -> list[QListWidgetItem]:
+        items = sorted(self.nb_list.selectedItems(), key=lambda i: self.nb_list.row(i))
+        if not items and self.nb_list.currentItem() is not None:
+            items = [self.nb_list.currentItem()]       # 高亮被「點其他地方」清掉時，仍以目前那本為對象
+        return items
+
+    def _auth_for_delete(self, n_with_content: int) -> bool:
+        if self.vault.is_setup and self.vault.unlocked and self._stay_unlocked():
+            return True                      # 這次執行已經輸入過主密碼，不再問
+        if time.time() < self._delete_ok_until and self.vault.is_setup:
+            return True
+        what = f"{n_with_content} 本有內容的筆記本" if n_with_content > 1 else "有內容的筆記本"
+        dlg = AuthDialog(self.vault, "刪除前驗證",
+                         f"要刪除{what}，請先輸入主密碼。\n驗證一次後，{DELETE_GRACE_SECONDS // 60} 分鐘內連續刪除不用再輸入。", self)
+        ok = dlg.exec() == QDialog.DialogCode.Accepted and self.vault.unlocked
+        if not self.vault.is_setup:          # 在「忘記密碼」裡選了清空重來
+            self.restart_setup()
+            return False
+        if ok:
+            self._delete_ok_until = time.time() + DELETE_GRACE_SECONDS
+            if self._open_id is None and not self._stay_unlocked():
+                self.vault.lock()            # 刪除不需要金鑰；沒有開著的筆記本就立刻把金鑰從記憶體拿掉
+        return ok
+
+    def delete_selected(self):
+        items = self._selected_items()
+        if not items:
+            return
+        ids = [i.data(NB_ROLE) for i in items]
+        with_content = [i for i in ids if self.vault.has_content(i)]
+        # 只有「存過內容」的筆記本需要密碼；全新還沒寫過任何東西的空筆記本不用（裡面沒有祕密）
+        if with_content and not self._auth_for_delete(len(with_content)):
+            return
+        names = [i.text() for i in items]
+        if len(items) == 1:
+            msg = f"確定要刪除「{names[0]}」嗎？"
+        else:
+            shown = "\n".join(f"• {n}" for n in names[:8]) + (f"\n…還有 {len(names) - 8} 本" if len(names) > 8 else "")
+            msg = f"確定要刪除這 {len(items)} 本筆記本嗎？\n\n{shown}"
+        if with_content:
+            msg += (f"\n\n其中 {len(with_content)} 本有內容，" if len(items) > 1 else "\n\n") + "網址與筆記會一起永久刪除，無法復原。"
+        else:
+            msg += "\n\n（空的筆記本，沒有內容，所以不需要密碼。）"
+        if not confirm(self, "刪除筆記本", msg, "刪除", danger=True):
+            return
+        if self._open_id in ids:
+            self.view.nb_id = None           # 避免 clear() 的 flush 又把剛刪掉的檔案寫回去
+            self.view.clear()
+            self._open_id = None
+        for nb_id in ids:
+            self.vault.delete_notebook(nb_id)
+        self.reload_notebooks()              # 內含 _refresh_open_marks()
+        if self._open_id is None:
+            if not self._stay_unlocked():
+                self.vault.lock()
+            self._show_locked()
+        self.toast(f"已刪除 {len(ids)} 本筆記本")
+
+    # ───────── 設定 / 重新設定 ─────────
+    def open_settings(self):
+        if not self.authenticate("設定", "請先輸入主密碼。"):
+            return
+        SettingsDialog(self.vault, vault_dir(), self, cloud=self.cloud).exec()
+
+    # ───────── 雲端同步 ─────────
+    def open_cloud(self):
+        CloudDialog(self.cloud, self).exec()
+
+    def _on_synced(self, status: str, text: str, changed):
+        self.cloud_btn.setText(f"☁ {STATUS_TEXT.get(status, status)}")
+        self.cloud_btn.setToolTip(text or "點一下：雲端同步設定")
+        self.cloud_btn.setStyleSheet(f"QPushButton {{ color:{STATUS_COLOR.get(status, Colors.TEXT_MUTED)}; background:transparent;"
+                                     "border:none; padding:0 10px; font-size:13px; }")
+        if status == "mismatch" and not self._mismatch_open:
+            self._mismatch_open = True
+            try:
+                replaced = resolve_mismatch(self, self.cloud)
+            finally:
+                self._mismatch_open = False
+            if replaced:
+                self._reload_after_sync({"vault"})
+            return
+        if changed:
+            self._reload_after_sync(changed)
+
+    def _reload_after_sync(self, changed):
+        """雲端的修改已經寫進本機檔案：重新整理清單；如果正在看的那本被別台改過，重新載入內容。"""
+        if not self.vault.is_setup:                  # 本機被換成雲端的 / 清空了
+            self.restart_setup()
+            return
+        open_id = self._open_id
+        editing = open_id is not None and self.view._dirty      # 使用者正在打字、還沒存：不要蓋掉，存檔後會再同步
+        if editing:
+            self.view.flush()
+        self.reload_notebooks()
+        ids = {nb["id"] for nb in self.vault.notebooks()}
+        if open_id is None:
+            return
+        if open_id not in ids or not self.vault.unlocked:
+            self.view.nb_id = None
+            self.view.clear()
+            self._open_id = None
+            self._refresh_open_marks()
+            self._show_locked()
+        elif open_id in changed and not editing:
+            try:
+                data = self.vault.load_notebook(open_id)
+            except VaultError:
+                return
+            name = next(nb["name"] for nb in self.vault.notebooks() if nb["id"] == open_id)
+            self.view.load(open_id, name, data)
+            self.toast("這本筆記本已用雲端的最新內容更新")
+
+    def restart_setup(self):
+        """資料被清空（或首次啟動）：重新走第一次設定流程。"""
+        self.view.nb_id = None
+        self.view.clear()
+        self._open_id = None
+        self.reload_notebooks()
+        self._show_locked()
+        if not run_first_time_setup(self.vault, self):
+            QTimer.singleShot(0, self.close)
+
+    def closeEvent(self, e):
+        QApplication.instance().removeEventFilter(self)
+        self.view.flush()
+        self.cloud.shutdown()          # 把還沒上傳的修改送出（最多等幾秒）
+        self.vault.lock()
+        self.settings["geometry"] = base64.b64encode(bytes(self.saveGeometry())).decode("ascii")
+        try:
+            save_settings(self.settings)
+        except OSError:
+            pass
+        super().closeEvent(e)
+
+
+def run_first_time_setup(vault: Vault, parent=None) -> bool:
+    dlg = SetupDialog(vault, parent)
+    ok = dlg.exec() == QDialog.DialogCode.Accepted and vault.is_setup
+    vault.lock()        # 建立後金鑰還在記憶體裡；先鎖起來，雙擊筆記本時才會要求輸入密碼
+    return ok
+
+
+def _install_excepthook():
+    log = user_data_dir() / "notevault_error.log"
+
+    def hook(exc_type, exc, tb):
+        try:
+            with open(log, "a", encoding="utf-8") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + "".join(traceback.format_exception(exc_type, exc, tb)) + "\n")
+        except OSError:
+            pass
+        sys.__excepthook__(exc_type, exc, tb)
+    sys.excepthook = hook
+
+
+def main() -> int:
+    if sys.platform == "win32":  # 工作列圖示：要在建立任何視窗前設定，否則會顯示 python.exe 的圖示
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
+    migrate_legacy_config()
+    _install_excepthook()
+    app = QApplication(sys.argv)
+    app.setWindowIcon(QIcon(str(resource_path("icon.ico"))))
+    app.setStyleSheet(stylesheet() + f"\nQMainWindow {{ background-color: {Colors.BG_BASE}; }}")
+    styler = TitleBarStyler(app)       # 系統標題列配合深色主題（Windows 11）
+    app.installEventFilter(styler)
+
+    lock = QLockFile(str(vault_dir() / "app.lock"))   # 同一份資料只允許一個程式在寫，避免互相覆蓋
+    if not lock.tryLock(200):
+        QMessageBox.information(None, APP_TITLE, "NoteVault 已經開著了（看一下工作列）。")
+        return 0
+
+    vault = Vault(vault_dir())
+    if not vault.is_setup and not first_launch_choice(vault, vault_dir(), lambda: run_first_time_setup(vault)):
+        return 0
+    win = MainWindow(vault)
+    win.startup_unlock()                           # 在 show() 之前先蓋上鎖定畫面：解鎖前主畫面連一格都不會閃出來
+    win.show()
+    code = app.exec()
+    lock.unlock()
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

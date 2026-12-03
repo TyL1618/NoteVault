@@ -10,9 +10,9 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-import cloudsync
-import vault as vault_mod
-from vault import Vault
+from notevault import cloudsync
+from notevault import vault as vault_mod
+from notevault.vault import Vault
 
 PW = "test-password-123"
 ROOT = Path(__file__).resolve().parent.parent

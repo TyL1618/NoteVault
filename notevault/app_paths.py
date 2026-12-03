@@ -11,7 +11,7 @@ from pathlib import Path
 
 from version import APP_NAME
 
-_ROOT = Path(__file__).resolve().parent
+_ROOT = Path(__file__).resolve().parent.parent          # 專案根目錄（本檔在 notevault/ 底下）
 
 
 def is_frozen() -> bool:

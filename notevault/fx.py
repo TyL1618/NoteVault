@@ -3,7 +3,7 @@ from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QBrush, QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PyQt6.QtWidgets import QFrame, QLabel, QVBoxLayout
 
-from theme import Colors
+from notevault.theme import Colors
 
 
 class StaticPaintMixin:

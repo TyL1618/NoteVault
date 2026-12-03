@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from vault import (BadRecoveryKey, Vault, VaultError, VaultLocked, WrongPassword, generate_recovery_key,
+from notevault.vault import (BadRecoveryKey, Vault, VaultError, VaultLocked, WrongPassword, generate_recovery_key,
                    normalize_recovery_key)
 
 
@@ -182,7 +182,7 @@ def test_vault_json_has_no_secrets(vault, tmp_path):
 
 
 def test_notebook_colors_spread_and_persist(vault, tmp_path):
-    from vault import NOTEBOOK_COLORS, notebook_color
+    from notevault.vault import NOTEBOOK_COLORS, notebook_color
     nbs = [vault.add_notebook(f"n{i}") for i in range(len(NOTEBOOK_COLORS) + 2)]
     first_round = [n["color"] for n in nbs[:len(NOTEBOOK_COLORS)]]
     assert sorted(first_round) == sorted(NOTEBOOK_COLORS)           # 前 8 本顏色都不重複

@@ -21,12 +21,12 @@
 ## 地雷 / 刻意不做
 - **不要用使用者真實的 `%AppData%\NoteVault` 做任何測試或截圖**（那是他的加密資料；設 `NOTEVAULT_DATA` 指到暫存資料夾）。不要把 `vault.json` / `nb_*.dat` 放進專案或 git。
 - **沒有「寄信重設密碼」**，只有救援碼（原因見 DEVDOC §1）。不要為了方便偷偷把金鑰或救援碼存在明文或別處。
-- 改 `vault.py` 的檔案格式前先想遷移：已存在的使用者資料必須仍可解開（`tests/test_vault.py` 守著）。
+- 改 `notevault/vault.py` 的檔案格式前先想遷移：已存在的使用者資料必須仍可解開（`tests/test_vault.py` 守著）。
 - 不要加持續動畫（使用者要求安靜、不讓風扇狂轉）；面板用 `fx.Panel` 靜態快取。
 - 密碼 / 救援碼不要寫進 log、截圖、commit。
 
 ## 雲端同步 / PWA（v0.2.0，詳見 DEVDOC §10）
-- 兩個實作**必須行為一致**：`cloudmerge.py` ↔ `docs/nvmerge.js`、`cloudsync.py` ↔ `docs/nvsync.js`、`vault.py` ↔ `docs/nvvault.js`、`urltools.py` ↔ `docs/nvurl.js`。改合併規則 → 改兩邊 → `python tools/make_merge_fixture.py` 重產 `tests/fixtures/merge_cases.json` → pytest 與 node 測試都要過。
+- 兩個實作**必須行為一致**：`notevault/cloudmerge.py` ↔ `docs/nvmerge.js`、`notevault/cloudsync.py` ↔ `docs/nvsync.js`、`notevault/vault.py` ↔ `docs/nvvault.js`、`notevault/urltools.py` ↔ `docs/nvurl.js`。改合併規則 → 改兩邊 → `python tools/make_merge_fixture.py` 重產 `tests/fixtures/merge_cases.json` → pytest 與 node 測試都要過。
 - 跑測試：`run_tests.bat`（pytest + `node --test "tests/js/*.test.js"`）。Node 24 的 `--test` 不能直接吃資料夾，要用 glob。
 - **不要用真實雲端 / 真實 `%AppData%\NoteVault` 測試**：測試一律用暫存資料夾與假 Supabase（`tests/test_cloudsync.py` 的 `FakeSupabase`）。`MainWindow` 的雲端檔放在 `vault.dir` 旁，所以測試不會碰到真實登入。
 - 雲端只能有密文；**絕不上傳 DEK / 主密碼 / 救援碼**，也不要把它們寫進 log。`settings` 不同步。

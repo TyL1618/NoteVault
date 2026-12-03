@@ -10,11 +10,11 @@ from PyQt6.QtGui import QDesktopServices, QGuiApplication, QIcon, QPixmap
 from PyQt6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
                              QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget)
 
-import urltools
-import widgets
-from app_paths import resource_path
-from theme import Colors, Fonts
-from vault import MIN_PASSWORD_LEN, BadRecoveryKey, Vault, VaultError, WrongPassword
+from notevault import urltools
+from notevault import widgets
+from notevault.app_paths import resource_path
+from notevault.theme import Colors, Fonts
+from notevault.vault import MIN_PASSWORD_LEN, BadRecoveryKey, Vault, VaultError, WrongPassword
 
 
 def _btn(text: str, cls: str = "", tip: str = "") -> QPushButton:
@@ -635,7 +635,7 @@ class SettingsDialog(_Base):
         ChangePasswordDialog(self.vault, self).exec()
 
     def _cloud(self):
-        from cloudui import CloudDialog          # 延遲 import：cloudui 也會 import 這個模組
+        from notevault.cloudui import CloudDialog          # 延遲 import：cloudui 也會 import 這個模組
         CloudDialog(self.cloud, self).exec()
 
     def _new_recovery(self):
