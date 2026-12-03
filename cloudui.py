@@ -87,6 +87,10 @@ class CloudController(QObject):
         self.client.sign_in(email, password)
         self.syncer.reset()                       # 重新登入：所有本機檔案視為「待比對」
 
+    def sign_up(self, email: str, password: str) -> None:
+        self.client.sign_up(email, password)      # 要驗證信箱時會拋 ConfirmNeeded（此時還沒登入，不用 reset）
+        self.syncer.reset()
+
     def sign_out(self) -> None:
         self.client.sign_out()
         self.syncer.reset()
@@ -108,23 +112,35 @@ class CloudController(QObject):
 
 # ───────────────────────── 對話框 ─────────────────────────
 class CloudLoginDialog(_Base):
-    def __init__(self, ctl: CloudController, parent=None, title: str = "登入雲端"):
+    """登入雲端；allow_register=True 時多一個「註冊新帳號」切換（建立新的雲端帳號，用在例如公司電腦想用另一個獨立帳號）。"""
+
+    def __init__(self, ctl: CloudController, parent=None, title: str = "登入雲端", allow_register: bool = True):
         super().__init__(parent, 460)
         self.ctl = ctl
+        self.allow_register = allow_register
+        self.register = False
+        self.base_title = title
         self.setWindowTitle(title)
-        self.lay.addWidget(_title(title))
-        self.lay.addWidget(_hint("用 WealthMatrix / VaultMe 同一組 Supabase 帳號登入。這是「雲端帳號」的密碼，不是 NoteVault 的主密碼；"
-                                 "雲端只會存加密後的資料，主密碼與金鑰不會離開這台電腦。"))
-        form = QFormLayout()
-        form.setSpacing(10)
+        self.title_lab = _title(title)
+        self.lay.addWidget(self.title_lab)
+        self.hint = _hint("")
+        self.lay.addWidget(self.hint)
+        self.form = QFormLayout()
+        self.form.setSpacing(10)
         self.email = QLineEdit(ctl.client.email)
         self.email.setPlaceholderText("電子郵件")
         self.pw = PasswordEdit("雲端帳號密碼")
-        form.addRow("電子郵件", self.email)
-        form.addRow("密碼", self.pw)
-        self.lay.addLayout(form)
+        self.pw2 = PasswordEdit("再輸入一次密碼")
+        self.form.addRow("電子郵件", self.email)
+        self.form.addRow("密碼", self.pw)
+        self.form.addRow("確認密碼", self.pw2)
+        self.lay.addLayout(self.form)
         self.lay.addWidget(self.err)
         row = QHBoxLayout()
+        self.switch = _btn("", "ghost")
+        self.switch.clicked.connect(lambda: self._set_mode(not self.register))
+        self.switch.setVisible(allow_register)
+        row.addWidget(self.switch)
         row.addStretch()
         cancel = _btn("取消")
         cancel.clicked.connect(self.reject)
@@ -132,20 +148,59 @@ class CloudLoginDialog(_Base):
         self.ok.setDefault(True)
         self.ok.clicked.connect(self._go)
         self.pw.returnPressed.connect(self._go)
+        self.pw2.returnPressed.connect(self._go)
         row.addWidget(cancel)
         row.addWidget(self.ok)
         self.lay.addLayout(row)
+        self._set_mode(False)
+
+    def _set_mode(self, register: bool):
+        self.register = register and self.allow_register
+        reg = self.register
+        self.form.setRowVisible(self.pw2, reg)
+        title = "註冊雲端帳號" if reg else self.base_title
+        self.title_lab.setText(title)
+        self.setWindowTitle(title)
+        self.hint.setText(
+            "建立一個新的「雲端帳號」（同一個 Supabase 專案）。這是雲端帳號的密碼，不是 NoteVault 的主密碼；"
+            "新帳號的雲端是空的，資料與其他帳號完全隔開。若專案關閉了公開註冊，需要先到 Supabase 後台開啟，或直接在後台新增使用者。"
+            if reg else
+            "用 WealthMatrix / VaultMe 同一組 Supabase 帳號登入。這是「雲端帳號」的密碼，不是 NoteVault 的主密碼；"
+            "雲端只會存加密後的資料，主密碼與金鑰不會離開這台電腦。")
+        self.ok.setText("註冊並登入" if reg else "登入")
+        self.switch.setText("← 已有帳號，改登入" if reg else "沒有帳號？註冊")
+        self.show_error("")
+        self.adjustSize()
 
     def _go(self):
         email, pw = self.email.text().strip(), self.pw.text()
         if not email or not pw:
             return self.show_error("請填寫電子郵件與密碼")
+        if self.register:
+            if "@" not in email:
+                return self.show_error("電子郵件格式不正確")
+            if len(pw) < 6:
+                return self.show_error("密碼至少 6 個字元")
+            if pw != self.pw2.text():
+                return self.show_error("兩次輸入的密碼不一樣")
         self.ok.setEnabled(False)
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            self.ctl.sign_in(email, pw)
+            if self.register:
+                self.ctl.sign_up(email, pw)
+            else:
+                self.ctl.sign_in(email, pw)
+        except cloudsync.ConfirmNeeded:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.information(self, "請先驗證信箱", f"已寄出驗證信到 {email}。\n\n點信裡的連結完成驗證後，回到這裡用同一組密碼登入。")
+            self._set_mode(False)
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)       # 讓 finally 的 restore 成對
+            return
+        except cloudsync.SignupClosed:
+            return self.show_error("這個雲端專案目前關閉了公開註冊。請先到 Supabase 後台 Authentication → Sign In / Providers，"
+                                   "暫時開啟「Allow new users to sign up」，註冊完再關閉；或直接在後台 Users → Add user 新增。")
         except cloudsync.AuthError as e:
-            return self.show_error(f"登入失敗：{e}")
+            return self.show_error(f"{'註冊' if self.register else '登入'}失敗：{e}")
         except cloudsync.OfflineError:
             return self.show_error("連不上網路，請稍後再試")
         except cloudsync.CloudError as e:
@@ -266,7 +321,7 @@ def first_launch_choice(vault: Vault, data_dir: Path, create_new) -> bool:
         if c is quit_ or c is None:
             return False
         ctl = CloudController(vault, data_dir)
-        if CloudLoginDialog(ctl, None, "從雲端還原：登入").exec() != QDialog.DialogCode.Accepted:
+        if CloudLoginDialog(ctl, None, "從雲端還原：登入", allow_register=False).exec() != QDialog.DialogCode.Accepted:
             continue
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:

@@ -46,6 +46,14 @@ class MissingTable(CloudError):
     pass
 
 
+class ConfirmNeeded(CloudError):
+    """註冊成功，但專案要求先點信箱裡的驗證連結才能登入（還沒有登入）。"""
+
+
+class SignupClosed(CloudError):
+    """這個 Supabase 專案關閉了公開註冊。"""
+
+
 def _sha(text: str) -> str:
     return base64.b64encode(hashlib.sha256(text.encode("utf-8")).digest()).decode("ascii")
 
@@ -104,6 +112,9 @@ class SupabaseClient:
         if status != 200:
             msg = (data or {}).get("error_description") or (data or {}).get("msg") or (data or {}).get("message") or str(status)
             raise AuthError(msg)
+        self._apply_session(data)
+
+    def _apply_session(self, data: dict) -> None:
         self.access_token = data["access_token"]
         self.uid = data["user"]["id"]
         self.expires = time.time() + int(data.get("expires_in", 3600)) - 60
@@ -114,6 +125,31 @@ class SupabaseClient:
     def sign_in(self, email: str, password: str) -> None:
         with self._mu:
             self._auth_call("password", {"email": email, "password": password})
+
+    def sign_up(self, email: str, password: str) -> None:
+        """註冊新帳號。專案沒要求信箱驗證 → 直接登入；要求驗證 → 拋 ConfirmNeeded（要去信箱點連結）；
+        專案關閉公開註冊 → 拋 SignupClosed。密碼一樣不會存到本機。"""
+        with self._mu:
+            status, data = self._http("POST", "/auth/v1/signup", {"email": email, "password": password}, auth=False)
+            data = data if isinstance(data, dict) else {}
+            if status != 200:
+                code = str(data.get("error_code") or data.get("code") or "")
+                msg = data.get("msg") or data.get("error_description") or data.get("message") or str(status)
+                if code == "signup_disabled" or "signups not allowed" in msg.lower():
+                    raise SignupClosed(msg)
+                if code in ("user_already_exists", "email_exists") or "already registered" in msg.lower():
+                    raise AuthError("這個電子郵件已經註冊過了，請直接登入")
+                if code == "weak_password" or "password should be" in msg.lower():
+                    raise AuthError("密碼太弱：至少 6 個字元（建議 12 字以上、混合大小寫與數字）")
+                raise AuthError(msg)
+            if data.get("access_token"):
+                self._apply_session(data)
+                return
+            if data.get("identities") == []:         # 要求信箱驗證時，重複註冊不會報錯，而是回一個沒有 identities 的假使用者
+                raise AuthError("這個電子郵件已經註冊過了，請直接登入")
+            self.cfg["email"] = email
+            self._save_cfg()
+            raise ConfirmNeeded(email)
 
     def sign_out(self) -> None:
         with self._mu:

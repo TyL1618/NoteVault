@@ -27,6 +27,8 @@ class FakeSupabase:
         self.users = {"me@example.com": ("pass-1", "uid-me"), "other@example.com": ("pass-2", "uid-other")}
         self.down = False
         self.expire_access = False
+        self.signup_open = True                  # False = 專案關閉公開註冊
+        self.confirm_email = False               # True = 註冊後要先點信箱連結才能登入
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -55,6 +57,25 @@ class FakeSupabase:
                     return
                 u = urlparse(self.path)
                 q = {k: v[0] for k, v in parse_qs(u.query, keep_blank_values=True).items()}
+                if u.path == "/auth/v1/signup":
+                    b = self._body()
+                    if not outer.signup_open:
+                        return self._send(422, {"code": 422, "error_code": "signup_disabled", "msg": "Signups not allowed for this instance"})
+                    if len(b["password"]) < 6:
+                        return self._send(422, {"code": 422, "error_code": "weak_password", "msg": "Password should be at least 6 characters."})
+                    if b["email"] in outer.users:
+                        if outer.confirm_email:          # 真的 Supabase：要驗證信箱時重複註冊不報錯，回沒有 identities 的假使用者
+                            return self._send(200, {"id": "fake", "email": b["email"], "identities": []})
+                        return self._send(422, {"code": 422, "error_code": "user_already_exists", "msg": "User already registered"})
+                    uid = f"uid-{len(outer.users)}"
+                    outer.users[b["email"]] = (b["password"], uid)
+                    if outer.confirm_email:
+                        return self._send(200, {"id": uid, "email": b["email"], "identities": [{"id": uid}]})
+                    access, refresh = f"acc-{len(outer.tokens)}", f"ref-{len(outer.refresh)}"
+                    outer.tokens[access] = uid
+                    outer.refresh[refresh] = uid
+                    return self._send(200, {"access_token": access, "refresh_token": refresh, "expires_in": 3600,
+                                            "user": {"id": uid, "email": b["email"]}})
                 if u.path == "/auth/v1/token":
                     b = self._body()
                     if q["grant_type"] == "password":
@@ -355,3 +376,37 @@ def test_python_and_pwa_sync_with_each_other(tmp_path, cloud):
     cloud_json.write_text(json.dumps(rows), encoding="utf-8")
     result = run_js("verify")                           # JS 再同步，看得到 Python 的修改
     assert sorted(result["memos"]) == ["JS 那筆被 Python 改了", "來自 Python"]
+
+
+def test_sign_up_new_account_is_signed_in_and_isolated(tmp_path, cloud):
+    c = cloudsync.SupabaseClient(tmp_path / "cloud.json", cloud.url, "k")
+    c.sign_up("company@example.com", "company-pw")
+    assert c.signed_in and c.email == "company@example.com" and c.uid == "uid-2"
+    saved = json.loads((tmp_path / "cloud.json").read_text(encoding="utf-8"))
+    assert "company-pw" not in json.dumps(saved)                 # 不存密碼
+    assert c.list() == []                                        # 新帳號雲端是空的，看不到 me@ 的資料
+    c.sign_out()
+    c.sign_in("company@example.com", "company-pw")               # 之後可以正常登入
+
+
+def test_sign_up_errors(tmp_path, cloud):
+    c = cloudsync.SupabaseClient(tmp_path / "cloud.json", cloud.url, "k")
+    with pytest.raises(cloudsync.AuthError, match="已經註冊"):
+        c.sign_up("me@example.com", "whatever1")
+    with pytest.raises(cloudsync.AuthError, match="太弱"):
+        c.sign_up("new@example.com", "123")
+    assert not c.signed_in
+    cloud.signup_open = False
+    with pytest.raises(cloudsync.SignupClosed):
+        c.sign_up("new@example.com", "long-enough")
+    assert not c.signed_in
+
+
+def test_sign_up_with_email_confirmation(tmp_path, cloud):
+    cloud.confirm_email = True
+    c = cloudsync.SupabaseClient(tmp_path / "cloud.json", cloud.url, "k")
+    with pytest.raises(cloudsync.ConfirmNeeded):
+        c.sign_up("new@example.com", "long-enough")
+    assert not c.signed_in and c.email == "new@example.com"      # 還沒登入，但記住信箱方便回來登入
+    with pytest.raises(cloudsync.AuthError, match="已經註冊"):     # 重複註冊不能被當成成功
+        c.sign_up("me@example.com", "whatever1")
