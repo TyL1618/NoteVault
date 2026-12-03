@@ -255,3 +255,29 @@ def test_toolbar_and_preview_fit_without_overlap_at_any_window_size(qapp, tmp_pa
     w.cloud.shutdown(0.1)
     w.view.nb_id = None
     w.close()
+
+
+@pytest.mark.parametrize("ww,wh", [(760, 520), (800, 560), (1000, 640), (1920, 1040)])
+def test_left_panel_buttons_text_is_not_clipped(qapp, tmp_path, monkeypatch, ww, wh):
+    """左邊清單底部的「新增 / 改名 / 刪除」在最小視窗（左欄只有 210px）也要放得下文字，不能被吃掉。"""
+    from notevault import settings
+    monkeypatch.setattr(settings, "user_data_dir", lambda: tmp_path)
+    from notevault import app as main
+    monkeypatch.setattr(main, "save_settings", lambda s: None)
+    v = Vault(tmp_path / "v")
+    v.create("pass-1234")
+    v.lock()
+    from notevault.theme import stylesheet
+    qapp.setStyleSheet(stylesheet())                 # 要用真正的 QSS（按鈕內距來自它），否則量不到實際的吃字問題
+    w = main.MainWindow(v)
+    w.resize(ww, wh)
+    w.show()
+    for _ in range(4):
+        qapp.processEvents()
+    for b in w.left_buttons:
+        need = b.fontMetrics().horizontalAdvance(b.text()) + 2
+        assert b.width() >= need + 10, f"{ww}px：左欄按鈕 {b.text()!r} 寬 {b.width()} 放不下文字（需要 {need}+內距）"
+        assert b.width() >= b.sizeHint().width(), f"{ww}px：左欄按鈕 {b.text()!r} 被壓縮到比建議寬度小（{b.width()} < {b.sizeHint().width()}）"
+    w.cloud.shutdown(0.1)
+    w.view.nb_id = None
+    w.close()

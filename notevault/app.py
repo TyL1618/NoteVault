@@ -112,6 +112,9 @@ class MainWindow(QMainWindow):
         b_del = make_btn("刪除", "danger", "刪除選取的筆記本（Ctrl+點擊多選、Shift+點擊連選）")
         b_del.clicked.connect(self.delete_selected)
         self.b_del = b_del
+        self.left_buttons = (b_new, b_ren, b_del)
+        for b in self.left_buttons:                 # 左欄最窄只有 210px：預設的左右 16px 內距會讓「＋ 新增」等字被吃掉，縮成 5px
+            b.setStyleSheet("padding: 7px 5px;")
         row.addWidget(b_new, 1)
         row.addWidget(b_ren)
         row.addWidget(b_del)
