@@ -25,6 +25,7 @@ from notevault.dialogs import AuthDialog, LockPage, SettingsDialog, SetupDialog,
 from notevault.fx import Panel
 from notevault.notebook_view import NotebookView
 from notevault.profiles import DEFAULT_ID, ProfileRegistry
+from notevault.schedule_ui import SchedulePage
 from notevault.settings import load_settings, migrate_legacy_config, save_settings
 from notevault.theme import Colors, stylesheet
 from notevault.vault import NOTEBOOK_PALETTE, Vault, VaultError, notebook_color
@@ -83,6 +84,12 @@ class MainWindow(QMainWindow):
         title_row.addWidget(gear)
         left.body.addLayout(title_row)
 
+        # 行程表：把所有筆記本的行程集中成一頁（右邊顯示行程表時這顆是亮的）
+        self.schedule_btn = make_btn("📅 行程表", "chip", "所有筆記本的行程，依日期排列：一眼看出哪天哪個時段要做什麼")
+        self.schedule_btn.setCheckable(True)
+        self.schedule_btn.clicked.connect(self.open_schedule)
+        left.body.addWidget(self.schedule_btn)
+
         self.nb_search = QLineEdit()
         self.nb_search.setPlaceholderText("搜尋筆記本…")
         self.nb_search.setClearButtonEnabled(True)
@@ -138,8 +145,10 @@ class MainWindow(QMainWindow):
         self.view.browser_pref = lambda: str(self.settings.get("browser") or "")
         self.view.lockRequested.connect(self.lock_all)
         self.view.toast.connect(self.toast)
+        self.schedule = SchedulePage(vault)
         self.stack.addWidget(self.locked_page)
         self.stack.addWidget(self.view)
+        self.stack.addWidget(self.schedule)            # 第 2 頁：行程表
         lay.addWidget(self.stack, 1)
 
         # ── 底部提示列 ──
@@ -215,7 +224,11 @@ class MainWindow(QMainWindow):
             except (ValueError, TypeError):
                 pass
 
+    def _schedule_visible(self) -> bool:
+        return self.stack.currentWidget() is self.schedule
+
     def _show_locked(self):
+        self.schedule_btn.setChecked(False)
         n = self.nb_list.count()
         if not n:
             self.locked_lab.setText("還沒有任何筆記本\n\n按左下角「＋ 新增」建立第一本")
@@ -274,7 +287,7 @@ class MainWindow(QMainWindow):
         self._show_locked_if_idle()
 
     def _show_locked_if_idle(self):
-        if self._open_id is None:
+        if self._open_id is None and not self._schedule_visible():
             self._show_locked()
 
     def rename_current(self):
@@ -419,11 +432,27 @@ class MainWindow(QMainWindow):
             return
         self._open_id = nb_id
         self.view.load(nb_id, name, data)
+        self.schedule_btn.setChecked(False)
         self.stack.setCurrentIndex(1)
         self.nb_list.setCurrentItem(item)
         self._refresh_open_marks()
 
+    def open_schedule(self):
+        """顯示行程表（所有筆記本的行程）。要先驗證 / 解鎖；顯示時不開著任何一本筆記本，避免兩邊各存各的互相覆蓋。"""
+        if not self.authenticate("行程表", "請輸入主密碼。"):
+            self.schedule_btn.setChecked(self._schedule_visible())
+            return
+        self.view.flush()
+        self.view.nb_id = None                         # 先 flush 再清掉，clear() 才不會又存一次
+        self.view.clear()
+        self._open_id = None
+        self._refresh_open_marks()
+        self.schedule.reload()
+        self.schedule_btn.setChecked(True)
+        self.stack.setCurrentWidget(self.schedule)
+
     def lock_all(self):
+        self.schedule.clear()
         self.view.clear()
         self.vault.lock()
         self._open_id = None
@@ -488,7 +517,9 @@ class MainWindow(QMainWindow):
         for nb_id in ids:
             self.vault.delete_notebook(nb_id)
         self.reload_notebooks()              # 內含 _refresh_open_marks()
-        if self._open_id is None:
+        if self._schedule_visible():
+            self.schedule.reload()           # 行程表開著：被刪的筆記本裡的行程也要從表上消失
+        elif self._open_id is None:
             if not self._stay_unlocked():
                 self.vault.lock()
             self._show_locked()
@@ -560,6 +591,11 @@ class MainWindow(QMainWindow):
             self.view.flush()
         self.reload_notebooks()
         ids = {nb["id"] for nb in self.vault.notebooks()}
+        if self._schedule_visible():
+            if self.vault.unlocked:
+                self.schedule.reload()                           # 行程表開著：用最新的內容重畫（雲端同步可能改到任何一本）
+            else:
+                self.schedule.clear()
         if open_id is None:
             return
         if open_id not in ids or not self.vault.unlocked:
@@ -579,6 +615,7 @@ class MainWindow(QMainWindow):
 
     def restart_setup(self):
         """資料被清空（或首次啟動）：重新走第一次設定流程。"""
+        self.schedule.clear()
         self.view.nb_id = None
         self.view.clear()
         self._open_id = None

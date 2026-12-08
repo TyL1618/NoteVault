@@ -130,6 +130,22 @@ def main():
     b["entries"] = [e for e in b["entries"] if e["id"] != "i1"]; cm.stamp_notebook(ibase, b, T0 + 2000)
     add(("清單項目 A 勾選、B 刪除（B 看的是舊版）→ 勾選勝過刪除", a, b))
 
+    # 行程（kind == "event"）：同清單項目，兩邊同時改 → 留較新的、不產生衝突副本
+    event = {"id": "v1", "kind": "event", "text": "開會", "date": "2026-12-10", "start": "09:00", "end": "", "note": "",
+             "done": False, "added": T0 + 70, "url": ""}
+    vbase = copy.deepcopy(base)
+    vbase["entries"].append(event)
+    cm.stamp_notebook(base, vbase, T0 + 80)
+    a, b = sync_to(vbase), sync_to(vbase)
+    next(e for e in a["entries"] if e["id"] == "v1")["done"] = True; cm.stamp_notebook(vbase, a, T0 + 1000)
+    next(e for e in b["entries"] if e["id"] == "v1")["start"] = "14:00"; cm.stamp_notebook(vbase, b, T0 + 2000)
+    add(("行程兩邊都改 → 留較新的、不產生衝突副本", a, b))
+
+    a, b = sync_to(vbase), sync_to(vbase)
+    next(e for e in a["entries"] if e["id"] == "v1")["date"] = "2026-12-11"; cm.stamp_notebook(vbase, a, T0 + 1000)
+    b["entries"] = [e for e in b["entries"] if e["id"] != "v1"]; cm.stamp_notebook(vbase, b, T0 + 2000)
+    add(("行程 A 改日期、B 刪除（B 看的是舊版）→ 改日期勝過刪除", a, b))
+
     # ── 筆記本：隨機模擬 ──
     for k in range(150):
         a, b = copy.deepcopy(base), copy.deepcopy(base)

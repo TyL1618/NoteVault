@@ -106,6 +106,19 @@ QCheckBox::indicator:checked {{ background: {c.ACCENT}; border-color: {c.ACCENT}
 QSpinBox {{
     background-color: {c.BG_DARKER}; border: 1px solid {c.BORDER_BRIGHT}; border-radius: 6px; padding: 5px 8px;
 }}
+QComboBox, QDateEdit, QTimeEdit {{
+    background-color: {c.BG_DARKER}; border: 1px solid {c.BORDER_BRIGHT}; border-radius: 6px; padding: 5px 8px;
+}}
+QComboBox:focus, QDateEdit:focus, QTimeEdit:focus {{ border: 1px solid {c.ACCENT}; }}
+QComboBox:disabled, QDateEdit:disabled, QTimeEdit:disabled {{ color: {c.TEXT_DISABLED}; }}
+QComboBox QAbstractItemView, QCalendarWidget QAbstractItemView {{
+    background-color: {c.BG_ELEVATED}; color: {c.TEXT_PRIMARY}; border: 1px solid {c.BORDER_BRIGHT};
+    selection-background-color: {c.ACCENT_DARK}; selection-color: #ffffff; outline: none;
+}}
+QCalendarWidget QWidget#qt_calendar_navigationbar {{ background-color: {c.BG_ELEVATED}; }}
+QCalendarWidget QToolButton {{ background: transparent; border: none; color: {c.TEXT_PRIMARY}; padding: 4px 8px; }}
+QCalendarWidget QToolButton:hover {{ color: {c.ACCENT}; }}
+QCalendarWidget QMenu {{ background-color: {c.BG_ELEVATED}; }}
 
 QMenu {{
     background-color: {c.BG_ELEVATED}; border: 1px solid {c.BORDER_BRIGHT}; border-radius: 6px; padding: 4px;

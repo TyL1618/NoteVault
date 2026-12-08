@@ -142,3 +142,30 @@ button { cursor: pointer; }
   padding: 9px 16px; opacity: 0; pointer-events: none; transition: .25s; z-index: 40; max-width: 90vw; }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
 #acctBtn.on { color: var(--accent, #22d3ee); }
+
+/* 行程表（所有筆記本的行程，依日期排列） */
+.sched-btn { text-align: left; border-color: var(--accent-dim); }
+.sched-btn.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, var(--elevated)); }
+.ag-sum { margin: 0 12px 6px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); font-size: 14px; color: var(--text2); }
+.ag-sum b { color: var(--accent); }
+.ag-day { position: sticky; top: 0; z-index: 2; margin: 0; padding: 12px 14px 6px; background: var(--bg); font-weight: 700; font-size: 15px; color: var(--text2); }
+.ag-day.today { color: var(--accent); }
+.ag-day.free { color: var(--muted); font-weight: 600; }
+.ag-day.overdue { color: var(--amber); }
+.ag-none { padding: 0 14px 6px; font-size: 12.5px; color: var(--dim); }
+.ev { display: flex; align-items: center; gap: 10px; margin: 0 10px 8px; padding: 8px 10px 8px 12px; border: 1px solid var(--border); border-left: 4px solid var(--c, var(--accent));
+  border-radius: 10px; background: var(--surface); }
+.ev input[type=checkbox] { width: 22px; height: 22px; flex: none; accent-color: var(--accent); }
+.ev .when { flex: none; width: 92px; display: flex; flex-direction: column; line-height: 1.25; cursor: pointer; }
+.ev .when b { font-size: 15px; font-variant-numeric: tabular-nums; }
+.ev .per { font-size: 11.5px; min-height: 14px; }
+.ev .what { flex: 1; min-width: 0; cursor: pointer; }
+.ev .tt { overflow-wrap: anywhere; }
+.ev .nn { font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+.ev .nb2 { font-size: 11px; color: var(--c, var(--accent)); opacity: .85; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ev.done .tt, .ev.done .when b { color: var(--muted); text-decoration: line-through; }
+.ev.done { opacity: .75; }
+.ev.past { opacity: .55; }
+.p-allday { color: var(--accent-dim); } .p-dawn { color: #b980ff; } .p-morning { color: var(--amber); } .p-afternoon { color: var(--accent); } .p-evening { color: var(--pink); }
+.row2 { display: flex; gap: 10px; } .row2 .field { flex: 1; min-width: 0; }
+@media (max-width: 420px) { 

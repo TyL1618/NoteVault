@@ -39,5 +39,11 @@
 - 桌面版設定 `stay_unlocked`（預設開）：輸入一次主密碼後不再詢問；舊的「每次都問」測試用 fixture 把它關掉。
 - PWA `nvlock.js`：指紋（WebAuthn PRF）+ 6 位數 PIN，包的是 **DEK**（不是主密碼）。WebAuthn 的 `user.id` 要保持 `notevault:<vault_id>` 且 `residentKey:'discouraged'`，否則會蓋掉同網域 VaultMe 的憑證。manifest 是 `display: fullscreen`。
 
+## v0.4.0 行程表（DEVDOC §10.8）
+- 行程跟清單一樣放在筆記本 `entries` 裡（`kind == "event"`，欄位 `date/start/end/note/done`），不是另外的檔案。`notevault/schedule.py`（規則）↔ `docs/nvsched.js` **必須行為一致**，共用測資 `tests/fixtures/schedule_cases.json`（`python tools/make_schedule_fixture.py` 重產，只有規則改變才重跑）。
+- 桌面版 `notevault/schedule_ui.py`（`SchedulePage` 彙整所有筆記本）；PWA 在 `app.js` 的 `agendaHtml` / `ACT.agenda`。顯示行程表時桌面版不同時開著某一本筆記本（避免兩邊各存各的互相覆蓋）。
+- 合併：行程跟清單項目一樣不產生「【衝突備份】」副本（`cloudmerge.NO_CONFLICT_COPY_KINDS` ↔ `nvmerge.js`）；網址清單 `_urls()` / `NI.urlsOf` 一律排除 item 與 event。
+- 日期是本機日曆日字串 `YYYY-MM-DD`（不帶時區），「今天」一律用本機時間算。
+
 ## DEVDOC 索引
-- 1 概觀（含密碼與救援設計）｜2 檔案結構｜3 環境與相依｜4 打包｜5 Icon｜6 使用者資料｜7 測試｜8 踩雷｜9 變更紀錄｜10 雲端同步與 PWA
+- 1 概觀（含密碼與救援設計）｜2 檔案結構｜3 環境與相依｜4 打包｜5 Icon｜6 使用者資料｜7 測試｜8 踩雷｜9 變更紀錄｜10 雲端同步與 PWA（10.8 行程表）

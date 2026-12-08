@@ -74,7 +74,7 @@
         if (tomb && U(nw) <= U(tomb, 'p')) { tombs.push(clone(tomb)); continue; }
         entries.push(clone(nw));
         const dupId = old ? `${old.id}~c${U(old)}` : null;
-        if (old && content(old) !== content(nw) && U(nw, 'p') < U(old) && old.kind !== 'item' && !allIds.has(dupId)) {
+        if (old && content(old) !== content(nw) && U(nw, 'p') < U(old) && old.kind !== 'item' && old.kind !== 'event' && !allIds.has(dupId)) {   // 清單項目 / 行程不生衝突副本（那是給網址的）
           const dup = clone(old);
           dup.id = dupId;
           dup.memo = CONFLICT_TAG + (old.memo || '');

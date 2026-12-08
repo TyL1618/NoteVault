@@ -2,8 +2,8 @@
 (function () {
   'use strict';
   const { Vault, notebookColor, PALETTE, VaultError, WrongPassword } = window.NVVault;
-  const U = window.NVUrl, C = window.NVCrypto, NI = window.NVItems;
-  const APP_VERSION = '0.3.6';
+  const U = window.NVUrl, C = window.NVCrypto, NI = window.NVItems, NS = window.NVSched;
+  const APP_VERSION = '0.4.0';
 
   /* ───────── Supabase（與 WealthMatrix / VaultMe / WorkPulse 同一個專案；公開金鑰，資料靠 RLS 保護） ───────── */
   const SB_URL = 'https://glbvqhfjqjsnboqkvgjg.supabase.co';
@@ -22,9 +22,9 @@
 
   const S = {
     vault: null, sync: null, sb: null, user: null, quick: null,
-    nbId: null, data: null, tab: 'urls', itemTyping: false, q: '', selecting: false, picked: new Set(), notesOpen: false, nbQ: '',
+    nbId: null, data: null, agenda: false, agendaData: [], tab: 'urls', itemTyping: false, q: '', selecting: false, picked: new Set(), notesOpen: false, nbQ: '',
     syncState: 'off', syncText: '', modal: 0,
-    cfg: Object.assign({ autolock: 5 }, lsGet('notevault.cfg', {})),
+    cfg: Object.assign({ autolock: 5, agendaDays: 14 }, lsGet('notevault.cfg', {})),
     lastActive: Date.now(), hiddenAt: 0, deleteGraceUntil: 0,
   };
 
@@ -93,7 +93,7 @@
 
   /* ───────── 鎖定 / 自動鎖定 ───────── */
   function lockNow(silent) {
-    S.vault.lock(); S.data = null; S.picked.clear(); S.selecting = false;
+    S.vault.lock(); S.data = null; S.picked.clear(); S.selecting = false; S.agenda = false; S.agendaData = [];
     if (S.nbId) { S.nbId = null; }
     render(); if (!silent) toast('已鎖定');
     if (quickStatus().enrolled) showLockScreen();           // 有設定指紋 / PIN：直接跳出解鎖畫面
@@ -233,7 +233,10 @@
       vault: S.vault, transport,
       loadMeta: () => lsGet(NAMES.syncKey, null), saveMeta: m => lsSet(NAMES.syncKey, m),
       onStatus: setSyncUi, onMerged: t => toast(t),
-      onChanged: id => { if (id && id === S.nbId && S.vault.unlocked && !S.modal && !S.notesFocused) reloadCurrent(); else render(false); },
+      onChanged: id => {
+        if (S.agenda && S.vault.unlocked) { if (!S.modal) loadAgenda().then(() => render(false)); }          // 行程表開著：雲端有更新就重讀所有筆記本的行程
+        else if (id && id === S.nbId && S.vault.unlocked && !S.modal && !S.notesFocused) reloadCurrent(); else render(false);
+      },
     });
     S.sb.auth.getSession().then(({ data }) => {
       S.user = data && data.session ? data.session.user : null;
@@ -278,10 +281,10 @@
 
   function render(resetScroll) {
     const app = $('#app'), v = S.vault;
-    document.body.classList.toggle('in-nb', !!S.nbId);
+    document.body.classList.toggle('in-nb', !!S.nbId || S.agenda);
     $('#lockBtn').classList.toggle('hidden', !v.isSetup);
     if (!v.isSetup) { app.className = ''; app.innerHTML = welcomeHtml(); return; }
-    app.className = S.nbId ? 'show-main' : '';
+    app.className = (S.nbId || S.agenda) ? 'show-main' : '';
     const keep = { side: (app.querySelector('.side .scroll') || {}).scrollTop, main: (app.querySelector('.main .scroll') || {}).scrollTop };
     const ii = app.querySelector('#itemInput'), keepItem = ii ? { v: ii.value, f: document.activeElement === ii } : null;
     app.innerHTML = `<section class="side">${sideHtml()}</section><section class="main">${mainHtml()}</section>`;
@@ -310,6 +313,7 @@
         <button class="more" data-act="nbMenu" data-id="${esc(n.id)}" aria-label="更多">⋯</button></div>`).join('');
     return `<div class="pane-head"><input class="search" id="nbSearch" placeholder="搜尋筆記本名稱" value="${esc(S.nbQ)}">
       <button class="btn small" data-act="addNb">＋ 新增</button></div>
+      <div class="pane-head" style="padding-top:0"><button class="btn block sched-btn ${S.agenda ? 'on' : ''}" data-act="agenda">📅 行程表<span class="muted small">　所有筆記本的行程，依日期排列</span></button></div>
       <div class="scroll">${rows || `<div class="empty">${q ? '沒有符合的筆記本' : '還沒有筆記本，按右上「＋ 新增」'}</div>`}</div>
       <div class="small muted" style="padding:8px 14px">${v.unlocked ? '🔓 已解鎖' + (S.cfg.autolock ? `（閒置 ${S.cfg.autolock} 分鐘自動鎖定）` : '') : '🔒 已鎖定：點筆記本輸入主密碼'}</div>`;
   }
@@ -356,6 +360,7 @@
   const findItem = id => NI.itemsOf(S.data.entries).find(x => x.id === id);
 
   function mainHtml() {
+    if (S.agenda) return agendaHtml();
     const nb = S.vault.notebooks().find(n => n.id === S.nbId);
     if (!nb || !S.data) return `<div class="empty" style="margin:auto">${S.vault.notebooks().length ? '← 選一本筆記本' : ''}</div>`;
     if (S.tab === 'list') return listHtml(nb);
@@ -374,9 +379,119 @@
     function q(s) { return String(s).trim() !== ''; }
   }
 
+  /* ───────── 行程表（所有筆記本的行程集中顯示；資料規則見 nvsched.js） ───────── */
+  const PERIOD_CLASS = { allday: 'allday', dawn: 'dawn', morning: 'morning', afternoon: 'afternoon', evening: 'evening' };
+  async function loadAgenda() {
+    const out = [];
+    for (const nb of S.vault.notebooks()) { try { out.push({ nb, data: await S.vault.loadNotebook(nb.id) }); } catch (e) { /* 讀不出來的筆記本略過 */ } }
+    S.agendaData = out;
+  }
+  const allEvents = () => {                         // 筆記本名稱 / 顏色以目前的清單為準（改名、刪除後不用重讀）
+    const now = new Map(S.vault.notebooks().map(n => [n.id, n])), out = [];
+    for (const { nb, data } of S.agendaData) { const cur = now.get(nb.id); if (cur) for (const e of NS.eventsOf(data.entries)) out.push({ e, nb: cur, data }); }
+    return out;
+  };
+  const findEvent = (nbId, id) => allEvents().find(x => x.nb.id === nbId && x.e.id === id);
+  function dayTitle(d, today) {
+    const di = NS.dayInfo(d, today);
+    return di.diff >= 0 && di.diff <= 2 ? `${di.rel} · ${di.md} 週${di.wd}` : `${di.md} 週${di.wd} · ${di.rel}`;
+  }
+  function eventRowHtml(x, today, overdue) {
+    const { e, nb } = x, p = NS.period(e), di = NS.dayInfo(e.date, today);
+    const past = !e.done && !overdue && e.date === today && !!e.start && (e.end || e.start) < NS.hhmmNow();          // 今天已經結束的：淡化，視線留給接下來的
+    return `<div class="ev ${e.done ? 'done' : ''} ${past ? 'past' : ''}" style="--c:${notebookColor(nb)}">
+        <input type="checkbox" data-act="toggleEvent" data-nb="${esc(nb.id)}" data-id="${esc(e.id)}" ${e.done ? 'checked' : ''} aria-label="完成">
+        <div class="when" data-act="editEvent" data-nb="${esc(nb.id)}" data-id="${esc(e.id)}"><b>${esc(p === 'allday' ? '全天' : NS.timeText(e))}</b>
+          <span class="per p-${PERIOD_CLASS[p]}">${esc(overdue ? `${di.md} 週${di.wd}` : (p === 'allday' ? '' : NS.PERIODS[p]))}</span></div>
+        <div class="what" data-act="editEvent" data-nb="${esc(nb.id)}" data-id="${esc(e.id)}"><div class="tt">${esc(e.text)}</div>${e.note ? `<div class="nn">${esc(e.note)}</div>` : ''}<div class="nb2">${esc(nb.name)}</div></div></div>`;
+  }
+  function agendaHtml() {
+    const today = NS.todayStr(), evs = allEvents().map(x => x.e), info = NS.summary(evs, today, NS.hhmmNow());
+    let sum = '';
+    if (S.agendaData.length) {
+      const nx = info.next, nxText = nx ? `　下一個：${nx.date === today ? nx.start : NS.dayInfo(nx.date, today).rel + ' ' + nx.start} ${esc(nx.text)}` : '';
+      sum = info.today ? `今天 <b>${info.today}</b> 件，還剩 <b>${info.today_left}</b> 件${nxText}` : `今天沒有行程${nxText}`;
+    }
+    const byEv = new Map(allEvents().map(x => [x.e, x]));
+    const groups = NS.agenda(evs, today, S.cfg.agendaDays);
+    const body = groups.map(g => {
+      const head = g.overdue ? `<div class="ag-day overdue">⚠ 已逾期（${g.events.length}）</div>`
+        : `<div class="ag-day ${NS.dayInfo(g.date, today).diff === 0 ? 'today' : ''} ${g.events.length ? '' : 'free'}">${esc(dayTitle(g.date, today))}</div>`;
+      return head + (g.events.length ? g.events.map(e => eventRowHtml(byEv.get(e), today, g.overdue)).join('') : '<div class="ag-none">沒有行程</div>');
+    }).join('');
+    return `<div class="pane-head"><h2>📅 行程表</h2></div>
+      <div class="tabs">${[[7, '7 天'], [14, '14 天'], [30, '30 天'], [0, '全部']].map(([n, l]) => `<button class="chip ${S.cfg.agendaDays === n ? 'on' : ''}" data-act="agendaRange" data-days="${n}">${l}</button>`).join('')}</div>
+      ${sum ? `<div class="ag-sum">${sum}</div>` : ''}
+      <div class="scroll">${evs.length ? body : body + (S.agendaData.length ? '<div class="empty">還沒有任何行程<br>按右下角 ＋ 新增；行程會跟著所在的筆記本一起加密與同步</div>' : '<div class="empty">還沒有筆記本<br>先在筆記本清單新增一本，行程會存在筆記本裡</div>')}</div>
+      <button class="fab" data-act="addEvent" aria-label="新增行程">＋</button>`;
+  }
+  /** 新增 / 編輯行程的底部面板。回傳 {text,date,start,end,note,nb} | {del:true} | null */
+  async function eventSheet(ev, nbs, defNb) {
+    const now = new Date(), h = now.getHours() + 1, e0 = ev || { text: '', date: NS.todayStr(), start: h <= 23 ? String(h).padStart(2, '0') + ':00' : '09:00', end: '', note: '' };
+    const allday = !!ev && !e0.start;
+    return sheet(`<h3>${ev ? '編輯行程' : '新增行程'}</h3>
+      <label class="field"><span>標題</span><input id="ev_t" value="${esc(e0.text)}" autocomplete="off" maxlength="${NS.MAX_TEXT}" placeholder="要做什麼？（例如：和客戶開會）"></label>
+      <label class="field"><span>日期</span><input id="ev_d" type="date" value="${esc(e0.date)}"></label>
+      <label class="row small"><input type="checkbox" id="ev_all" ${allday ? 'checked' : ''}> 全天（沒有特定時間）</label>
+      <div class="row2"><label class="field"><span>開始</span><input id="ev_s" type="time" value="${esc(e0.start || '09:00')}"></label>
+        <label class="field"><span>結束（選填）</span><input id="ev_e" type="time" value="${esc(e0.end || '')}"></label></div>
+      <label class="field"><span>備註（選填）</span><input id="ev_n" value="${esc(e0.note || '')}" autocomplete="off" maxlength="${NS.MAX_NOTE}" placeholder="地點、要帶的東西…"></label>
+      <label class="field"><span>放在哪一本筆記本${ev ? '（編輯時不能換）' : ''}</span><select id="ev_nb" ${ev ? 'disabled' : ''}>${nbs.map(n => `<option value="${esc(n.id)}" ${n.id === defNb ? 'selected' : ''}>${esc(n.name)}</option>`).join('')}</select></label>
+      <div class="small" id="ev_msg" style="color:#ff8a9e;min-height:18px"></div>
+      <div class="actions">${ev ? '<button class="btn danger" data-r="del" style="margin-right:auto">刪除</button>' : ''}<button class="btn" data-r="">取消</button><button class="btn primary" data-r="ok">儲存</button></div>`,
+    { sticky: true, noFocus: !!ev, setup: (ov, close) => {
+      const q = id => ov.querySelector('#' + id), sync = () => { q('ev_s').disabled = q('ev_e').disabled = q('ev_all').checked; };
+      q('ev_all').addEventListener('change', sync); sync();
+      ov.addEventListener('click', e => {
+        const b = e.target.closest('[data-r]'); if (!b) return;
+        if (b.dataset.r === 'del') return close({ del: true });
+        if (b.dataset.r !== 'ok') return close(null);
+        const text = q('ev_t').value.trim(), date = q('ev_d').value, all = q('ev_all').checked, s = all ? '' : q('ev_s').value, en = all ? '' : q('ev_e').value;
+        const msg = t => { q('ev_msg').textContent = t; };
+        if (!text) return msg('請輸入標題');
+        if (!NS.validDate(date)) return msg('請選擇日期');
+        if (!all && !NS.validTime(s)) return msg('請選擇開始時間，或勾選「全天」');
+        if (en && NS.validTime(en) && en <= s) return msg('結束時間要晚於開始時間');
+        if (!q('ev_nb').value) return msg('還沒有任何筆記本，請先建立一本');
+        close({ text, date, start: s, end: en, note: q('ev_n').value.trim(), nb: q('ev_nb').value });
+      });
+    } });
+  }
+  async function saveAgendaNb(nbId) {
+    const src = S.agendaData.find(x => x.nb.id === nbId); if (!src) return;
+    try { await S.vault.saveNotebook(nbId, src.data); touched(); } catch (e) { toast('儲存失敗：' + e.message, 4000); }
+  }
+
   /* ───────── 動作 ───────── */
   const ACT = {
-    back() { S.nbId = null; S.data = null; S.picked.clear(); S.selecting = false; render(true); },
+    back() { S.nbId = null; S.data = null; S.agenda = false; S.picked.clear(); S.selecting = false; render(true); },
+    async agenda() {
+      if (!(await ensureUnlocked())) return;
+      S.nbId = null; S.data = null; S.picked.clear(); S.selecting = false; S.agenda = true;
+      await loadAgenda(); render(true);
+    },
+    agendaRange(el) { S.cfg.agendaDays = +el.dataset.days; lsSet('notevault.cfg', S.cfg); render(false); },
+    async addEvent() {
+      const nbs = S.vault.notebooks(); if (!nbs.length) return toast('還沒有筆記本：先在筆記本清單新增一本');
+      const r = await eventSheet(null, nbs, S.cfg.agendaNb && nbs.some(n => n.id === S.cfg.agendaNb) ? S.cfg.agendaNb : nbs[0].id);
+      if (!r || r.del) return;
+      const src = S.agendaData.find(x => x.nb.id === r.nb); if (!src) return;
+      const ev = NS.newEvent(r.text, r.date, r.start, r.end, r.note, newId(), Date.now() / 1000); if (!ev) return;
+      src.data.entries.push(ev); S.cfg.agendaNb = r.nb; lsSet('notevault.cfg', S.cfg);
+      await saveAgendaNb(r.nb); render(false);
+    },
+    async editEvent(el) {
+      const x = findEvent(el.dataset.nb, el.dataset.id); if (!x) return;
+      const r = await eventSheet(x.e, [x.nb], x.nb.id); if (!r) return;
+      if (r.del) { x.data.entries = x.data.entries.filter(y => y !== x.e); await saveAgendaNb(x.nb.id); render(false); return toast(`已刪除「${x.e.text}」`); }
+      const [s, en] = NS.cleanTimes(r.start, r.end);
+      Object.assign(x.e, { text: r.text.slice(0, NS.MAX_TEXT), date: r.date, start: s, end: en, note: r.note.slice(0, NS.MAX_NOTE) });
+      await saveAgendaNb(x.nb.id); render(false);
+    },
+    async toggleEvent(el) {
+      const x = findEvent(el.dataset.nb, el.dataset.id); if (!x) return;
+      x.e.done = !x.e.done; await saveAgendaNb(x.nb.id); render(false);
+    },
     lock() { if (S.vault.unlocked) lockNow(false); else if (quickStatus().enrolled) showLockScreen(); else toast('目前就是鎖定狀態'); },
     async syncNow() {
       if (!S.user) return settingsSheet();
@@ -406,7 +521,7 @@
     },
     async openNb(el) {
       if (!(await ensureUnlocked())) return;
-      S.nbId = el.dataset.id; S.q = ''; S.picked.clear(); S.selecting = false; S.tab = 'urls'; S.itemTyping = false;
+      S.nbId = el.dataset.id; S.agenda = false; S.q = ''; S.picked.clear(); S.selecting = false; S.tab = 'urls'; S.itemTyping = false;
       try { S.data = await S.vault.loadNotebook(S.nbId); } catch (e) { toast(e.message, 4000); S.nbId = null; S.data = null; }
       render(true);
     },
@@ -775,6 +890,7 @@
     if (document.hidden) { S.hiddenAt = Date.now(); if (S.sync && S.user) S.sync.flush(); }
     else {
       if (S.hiddenAt && S.cfg.autolock > 0 && S.vault.unlocked && Date.now() - S.hiddenAt > Math.min(S.cfg.autolock, 2) * 60000) lockNow(false);
+      if (S.agenda && S.vault.unlocked && !S.modal) render(false);          // 跨日 / 時間過了：行程表的「今天」「下一個」要重算
       if (S.sync && S.user) S.sync.syncNow();
     }
   });

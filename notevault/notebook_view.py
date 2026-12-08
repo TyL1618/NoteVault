@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import (QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMenu,
 from notevault import browser, urltools
 from notevault.checklist import ChecklistPage, is_item
 from notevault.dialogs import BulkDialog, EntryDialog, confirm
+from notevault.schedule import is_event
 from notevault.fx import Panel
 from notevault.theme import Colors
 from notevault.vault import Vault, VaultError
@@ -267,8 +268,8 @@ class NotebookView(Panel):
             self.checklist.input.setFocus()
 
     def _urls(self) -> list[dict]:
-        """網址（不含清單項目）。"""
-        return [e for e in self.data["entries"] if not is_item(e)]
+        """網址（不含清單項目、行程）。"""
+        return [e for e in self.data["entries"] if not is_item(e) and not is_event(e)]
 
     def _sorted_filtered(self) -> list[dict]:
         entries = self._urls()

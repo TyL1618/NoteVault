@@ -8,7 +8,7 @@
   const MAX_TEXT = 500;
 
   const isItem = e => !!e && e.kind === KIND;
-  const urlsOf = entries => (entries || []).filter(e => !isItem(e));
+  const urlsOf = entries => (entries || []).filter(e => !isItem(e) && !(e && e.kind === 'event'));      // 行程（kind === 'event'）也不是網址，見 nvsched.js
   const itemsOf = entries => (entries || []).filter(isItem);
 
   /** 新項目；text 空白回傳 null。id / now（秒，可含小數）由呼叫端給，方便測試。 */
