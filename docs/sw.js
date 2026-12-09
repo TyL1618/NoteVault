@@ -1,5 +1,5 @@
 // NoteVault Service Worker：外殼「網路優先、離線退回快取」，所以離線也能開；改了 docs/ 內任何檔案請把 CACHE 版號 +1。
-const CACHE = 'nv-v9';
+const CACHE = 'nv-v10';
 const CDN_CACHE = 'nv-cdn-v1';
 const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'nvcrypto.js', 'nvmerge.js', 'nvvault.js', 'nvsync.js', 'nvurl.js',
   'nvcloud.js', 'nvlock.js', 'nvprofiles.js', 'nvitems.js', 'nvsched.js', 'manifest.json', 'icon-192.png', 'icon-512.png'];

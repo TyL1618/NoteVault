@@ -3,7 +3,7 @@
   'use strict';
   const { Vault, notebookColor, PALETTE, VaultError, WrongPassword } = window.NVVault;
   const U = window.NVUrl, C = window.NVCrypto, NI = window.NVItems, NS = window.NVSched;
-  const APP_VERSION = '0.4.1';
+  const APP_VERSION = '0.4.2';
 
   /* ───────── Supabase（與 WealthMatrix / VaultMe / WorkPulse 同一個專案；公開金鑰，資料靠 RLS 保護） ───────── */
   const SB_URL = 'https://glbvqhfjqjsnboqkvgjg.supabase.co';
@@ -52,8 +52,8 @@
     return new Promise(resolve => {
       const root = $('#sheet-root'), ov = document.createElement('div');
       ov.className = 'overlay'; ov.innerHTML = `<div class="sheet" role="dialog" aria-modal="true">${html}</div>`;
-      root.appendChild(ov); S.modal++;
-      const close = v => { if (!ov.isConnected) return; ov.remove(); S.modal--; resolve(v); };
+      root.appendChild(ov); S.modal++; ov.noBack = !!(opts && opts.noBack); syncHist();
+      const close = v => { if (!ov.isConnected) return; ov.remove(); S.modal--; resolve(v); syncHist(); };
       ov.addEventListener('click', e => { if (e.target === ov && !(opts && opts.sticky)) close(undefined); });
       ov.close = close;
       const first = ov.querySelector('[autofocus],input:not([type=checkbox]):not([type=hidden]),textarea'); if (first && !(opts && opts.noFocus)) setTimeout(() => first.focus(), 30);
@@ -90,6 +90,36 @@
     }
   }
   async function ensureUnlocked() { return S.vault.unlocked || askPassword('輸入主密碼解鎖'); }
+
+  /* ───────── 返回鍵（Android 底部導覽 / 手勢）：一層一層退回，只有在首頁才會離開 App ─────────
+   * 「層」= 開著的彈出視窗（每個一層）、多選模式、筆記本頁 / 行程表頁（二選一，算一層）。
+   * 每進入一層就 pushState 一筆歷史；使用者按返回 → popstate → 關掉最上面一層。
+   * 若是用畫面上的按鈕（取消、‹、完成…）關掉一層，就用 history.go(-n) 把多的歷史退掉，兩邊永遠對齊。
+   * 首頁（筆記本清單）沒有任何層 → 不推歷史，按返回照常離開 App。 */
+  let hist = 0, histBusy = false;
+  const layerCount = () => S.modal + (S.selecting ? 1 : 0) + ((S.nbId || S.agenda) ? 1 : 0);
+  function syncHist() {
+    if (histBusy) return;                                   // 正在退歷史：等 popstate 之後再對齊
+    const n = layerCount();
+    while (hist < n) history.pushState({ nv: ++hist }, '');
+    if (hist > n) {
+      const k = hist - n; hist = n; histBusy = true;
+      history.go(-k);
+      setTimeout(() => { if (histBusy) { histBusy = false; syncHist(); } }, 600);     // 保險：popstate 沒來就別卡住
+    }
+  }
+  function backOneLayer() {
+    const ovs = [...document.querySelectorAll('#sheet-root .overlay')], top = ovs[ovs.length - 1];
+    if (top) { if (top.noBack) toast('請先勾選「已保存」並按完成'); else top.close(undefined); return; }
+    if (S.selecting) return ACT.endSelect();
+    if (S.nbId || S.agenda) return ACT.back();
+  }
+  addEventListener('popstate', () => {
+    if (histBusy) { histBusy = false; syncHist(); return; }     // 這次是我們自己退的
+    hist = Math.max(0, hist - 1);                               // 使用者按了返回：瀏覽器已經退了一筆
+    backOneLayer();
+    syncHist();                                                 // 那一層關不掉（例如救援碼）→ 補推回去
+  });
 
   /* ───────── 鎖定 / 自動鎖定 ───────── */
   function lockNow(silent) {
@@ -293,6 +323,7 @@
       if (s && keep.side) s.scrollTop = keep.side; if (m && keep.main) m.scrollTop = keep.main;
     }
     if (keepItem) { const n = app.querySelector('#itemInput'); if (n) { n.value = keepItem.v; if (keepItem.f) n.focus(); } }
+    syncHist();
   }
 
   function welcomeHtml() {
@@ -793,7 +824,7 @@
       <div class="recovery">${esc(code)}</div>
       <label class="row small"><input type="checkbox" id="ok"> 我已經安全地保存好了</label>
       <div class="actions"><button class="btn" data-r="copy">複製</button><button class="btn primary" data-r="done" id="done" disabled>完成</button></div>`,
-      { sticky: true, noFocus: true, setup: (ov, close) => {
+      { sticky: true, noFocus: true, noBack: true, setup: (ov, close) => {
         const cb = ov.querySelector('#ok'), done = ov.querySelector('#done');
         cb.addEventListener('change', () => { done.disabled = !cb.checked; });
         ov.addEventListener('click', async ev => { const b = ev.target.closest('[data-r]'); if (!b) return;
@@ -923,7 +954,7 @@
   });
   addEventListener('keydown', ev => {
     if (ev.key === 'Enter' && ev.target && ev.target.id === 'itemInput' && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); ACT.addItem(); }   // 輸入法選字的 Enter 不算
-    if (ev.key === 'Escape') { const ov = document.querySelector('.overlay:last-child'); if (ov && ov.close) ov.close(undefined); } });
+    if (ev.key === 'Escape') { const ov = document.querySelector('.overlay:last-child'); if (ov && ov.close && !ov.noBack) ov.close(undefined); } });
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { S.hiddenAt = Date.now(); if (S.sync && S.user) S.sync.flush(); }
