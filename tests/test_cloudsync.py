@@ -291,6 +291,24 @@ def test_different_vault_stops_and_changes_nothing(tmp_path, cloud):
     assert sy.sync()[0] == "saved" and nb2 not in [n["id"] for n in v.notebooks()]
 
 
+def test_hidden_flag_and_schedule_notebook_sync_to_other_device(tmp_path, cloud):
+    va, _, sa, nb = first_device(tmp_path, cloud)
+    vb, _, sb = second_device(tmp_path, cloud)
+    va.set_notebooks_hidden([nb], True)
+    sched = va.schedule_notebook(create=True)
+    d = va.load_notebook(sched["id"])
+    d["entries"].append({"id": "ev1", "kind": "event", "text": "獨立行程", "date": "2026-12-10", "start": "", "end": "",
+                         "note": "", "done": False, "added": 1, "url": ""})
+    va.save_notebook(sched["id"], d)
+    assert sa.sync()[0] == "saved" and sb.sync()[0] == "saved"
+    assert vb.notebooks() == [] and [n["id"] for n in vb.notebooks(include_hidden=True)] == [nb]        # 隱藏旗標過去了
+    assert [e["id"] for e in vb.load_notebook(sched["id"])["entries"]] == ["ev1"]                       # 獨立行程也過去了
+    assert "獨立行程".encode("utf-8") not in vb.read_blob(sched["id"])                                    # 雲端 / 檔案上是密文
+    vb.set_notebooks_hidden([nb], False)
+    assert sb.sync()[0] == "saved" and sa.sync()[0] == "saved"
+    assert [n["id"] for n in va.notebooks()] == [nb]                                                     # 取消隱藏也會同步回來
+
+
 def test_other_user_cannot_see_rows(tmp_path, cloud):
     first_device(tmp_path, cloud)
     c2 = cloudsync.SupabaseClient(tmp_path / "c2.json", cloud.url, "k")

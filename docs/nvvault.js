@@ -39,10 +39,12 @@
   }
   const randomId = () => Array.from(C.getRandom(6), b => b.toString(16).padStart(2, '0')).join('');   // 12 hex，同桌面版
   const randomHex16 = () => Array.from(C.getRandom(16), b => b.toString(16).padStart(2, '0')).join('');
+  /* 行程表專用的「系統筆記本」：id 固定、不出現在筆記本清單（和 vault.py 對應） */
+  const SCHEDULE_ID = '_schedule', SCHEDULE_NAME = '行程表';
   const emptyContent = () => ({ version: 1, entries: [], notes: '', sort: 'asc' });
 
   class Vault {
-    constructor(store) { this.store = store; this.index = null; this.dek = null; this.last = new Map(); }
+    constructor(store) { this.store = store; this.index = null; this.dek = null; this.last = new Map(); this.showHidden = false; }   // showHidden：暫時顯示隱藏的筆記本，只在記憶體，鎖定就恢復
     static async open(store) { const v = new Vault(store); await v._loadIndex(); return v; }
 
     /* ───────── 索引 ───────── */
@@ -112,7 +114,7 @@
     }
     async unlock(password) { this.dek = await this._dekFromPassword(password); }
     async verifyPassword(password) { try { await this._dekFromPassword(password); return true; } catch (e) { if (e instanceof WrongPassword) return false; throw e; } }
-    lock() { this.dek = null; this.last.clear(); }
+    lock() { this.dek = null; this.last.clear(); this.showHidden = false; }
     get vaultId() { return this.index ? this.index.vault_id : null; }
     /** 已解鎖時取出 DEK 的複本（只給「快速解鎖」包裝用；不要存明文、不要上傳）。 */
     exportDek() { return new Uint8Array(this._needDek()); }
@@ -145,10 +147,35 @@
     }
 
     /* ───────── 筆記本清單（明文） ───────── */
-    notebooks() { return clone((this.index || {}).notebooks || []); }
+    /** 使用者看得到的筆記本：不含行程表系統筆記本；被隱藏的預設也不含，除非暫時顯示（showHidden）或 opts.includeHidden = true。 */
+    notebooks(opts) {
+      const show = opts && opts.includeHidden !== undefined ? !!opts.includeHidden : this.showHidden;
+      return clone(((this.index || {}).notebooks || []).filter(n => n.id !== SCHEDULE_ID && (show || !n.hidden)));
+    }
+    /** 行程表的系統筆記本；create 為 false 且不存在時回 null（只是顯示行程表不該寫檔）。 */
+    async scheduleNotebook(create) {
+      const ex = this.index.notebooks.find(n => n.id === SCHEDULE_ID);
+      if (ex) return clone(ex);
+      if (!create) return null;
+      const nb = { id: SCHEDULE_ID, name: SCHEDULE_NAME, system: 'schedule', color: COLORS[0], created: Date.now() / 1000, updated: Date.now() / 1000, nu: nowMs() };
+      this.index.notebooks.push(nb); await this._saveIndex();
+      return clone(nb);
+    }
+    /** 隱藏 / 取消隱藏（可多本）。旗標跟名稱、顏色一樣存在索引、會同步。 */
+    async setNotebooksHidden(ids, hidden) {
+      let changed = false;
+      for (const id of ids) {
+        if (id === SCHEDULE_ID) continue;
+        const nb = this._find(id);
+        if (!!nb.hidden === !!hidden) continue;
+        if (hidden) nb.hidden = true; else delete nb.hidden;
+        nb.nu = nowMs(); changed = true;
+      }
+      if (changed) await this._saveIndex();
+    }
     _find(id) { const nb = this.index.notebooks.find(n => n.id === id); if (!nb) throw new VaultError('找不到這本筆記本'); return nb; }
     async addNotebook(name) {
-      const used = this.index.notebooks.map(n => n.color || notebookColor(n));
+      const used = this.index.notebooks.filter(n => n.id !== SCHEDULE_ID).map(n => n.color || notebookColor(n));
       const color = COLORS.slice().sort((a, b) => (used.filter(x => x === a).length - used.filter(x => x === b).length) || (COLORS.indexOf(a) - COLORS.indexOf(b)))[0];
       const nb = { id: randomId(), name: String(name).trim() || '新筆記本', color, created: Date.now() / 1000, updated: Date.now() / 1000, nu: nowMs() };
       this.index.notebooks.push(nb); this.index.order_u = nowMs();
@@ -164,8 +191,9 @@
       const nb = this._find(id); nb.name = name; nb.nu = nowMs(); await this._saveIndex();
     }
     async reorderNotebooks(ids) {
-      const by = new Map(this.index.notebooks.map(n => [n.id, n]));
-      this.index.notebooks = [...ids.filter(i => by.has(i)).map(i => by.get(i)), ...this.index.notebooks.filter(n => !ids.includes(n.id))];
+      // 沒列在 ids 裡的（被隱藏的、行程表系統筆記本）留在原本的位置
+      const by = new Map(this.index.notebooks.map(n => [n.id, n])), seq = [...new Set(ids)].filter(i => by.has(i)).map(i => by.get(i)), listed = new Set(seq.map(n => n.id));
+      let k = 0; this.index.notebooks = this.index.notebooks.map(n => listed.has(n.id) ? seq[k++] : n);
       this.index.order_u = nowMs(); await this._saveIndex();
     }
     async deleteNotebook(id) {
@@ -268,7 +296,7 @@
     }
   }
 
-  const api = { Vault, MemoryStore, VaultError, WrongPassword, BadRecoveryKey, VaultLocked, notebookColor, emptyContent, PALETTE, COLORS };
+  const api = { Vault, MemoryStore, SCHEDULE_ID, SCHEDULE_NAME, VaultError, WrongPassword, BadRecoveryKey, VaultLocked, notebookColor, emptyContent, PALETTE, COLORS };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.NVVault = api;
 })(typeof window !== 'undefined' ? window : globalThis);

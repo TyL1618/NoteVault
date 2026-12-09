@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import (QAbstractButton, QApplication, QDialog, QFrame, QHB
 from notevault.app_paths import resource_path, user_data_dir, vault_dir
 from notevault.cloudui import (STATUS_COLOR, STATUS_TEXT, AccountDialog, CloudController, CloudDialog, first_launch_choice,
                                resolve_mismatch)
-from notevault.dialogs import AuthDialog, LockPage, SettingsDialog, SetupDialog, confirm
+from notevault.dialogs import AuthDialog, HiddenDialog, LockPage, SettingsDialog, SetupDialog, confirm
 from notevault.fx import Panel
 from notevault.notebook_view import NotebookView
 from notevault.profiles import DEFAULT_ID, ProfileRegistry
@@ -30,7 +30,7 @@ from notevault.settings import load_settings, migrate_legacy_config, save_settin
 from notevault.theme import Colors, stylesheet
 from notevault.vault import NOTEBOOK_PALETTE, Vault, VaultError, notebook_color
 from version import APP_ID, APP_TITLE, APP_VERSION
-from notevault.widgets import COLOR_ROLE, OPEN_ROLE, NotebookDelegate, make_btn
+from notevault.widgets import COLOR_ROLE, HIDDEN_ROLE, OPEN_ROLE, NotebookDelegate, make_btn
 from notevault.winstyle import TitleBarStyler
 
 NB_ROLE = Qt.ItemDataRole.UserRole
@@ -85,7 +85,7 @@ class MainWindow(QMainWindow):
         left.body.addLayout(title_row)
 
         # 行程表：把所有筆記本的行程集中成一頁（右邊顯示行程表時這顆是亮的）
-        self.schedule_btn = make_btn("📅 行程表", "chip", "所有筆記本的行程，依日期排列：一眼看出哪天哪個時段要做什麼")
+        self.schedule_btn = make_btn("📅 行程表", "chip", "獨立的行程頁，依日期排列：一眼看出哪天哪個時段要做什麼（不必先選筆記本）")
         self.schedule_btn.setCheckable(True)
         self.schedule_btn.clicked.connect(self.open_schedule)
         left.body.addWidget(self.schedule_btn)
@@ -95,6 +95,12 @@ class MainWindow(QMainWindow):
         self.nb_search.setClearButtonEnabled(True)
         self.nb_search.textChanged.connect(self._apply_nb_filter)
         left.body.addWidget(self.nb_search)
+        # 暫時顯示隱藏的筆記本時才出現的提示條：點一下就恢復隱藏
+        self.reveal_btn = make_btn("👁 顯示隱藏中　點此收回", "ghost", "恢復隱藏。鎖定或關閉程式也會自動恢復隱藏")
+        self.reveal_btn.setStyleSheet(f"padding: 5px 10px; color:{Colors.AMBER};")
+        self.reveal_btn.clicked.connect(self.hide_revealed)
+        self.reveal_btn.setVisible(False)
+        left.body.addWidget(self.reveal_btn)
 
         self.nb_list = QListWidget()
         self.nb_list.setObjectName("notebooks")
@@ -112,7 +118,7 @@ class MainWindow(QMainWindow):
         self.nb_list.itemChanged.connect(self._on_renamed)
         self.nb_list.model().rowsMoved.connect(self._on_reordered)
         left.body.addWidget(self.nb_list, 1)
-        tip = QLabel("點一下開啟（啟動時輸入一次密碼，之後不再詢問）　F2 改名　拖曳排序\nCtrl / Shift + 點擊可多選，一次刪除")
+        tip = QLabel("點一下開啟（啟動時輸入一次密碼，之後不再詢問）　F2 改名　拖曳排序\nCtrl / Shift + 點擊可多選，一次刪除或隱藏")
         tip.setWordWrap(True)
         tip.setStyleSheet(f"color:{Colors.TEXT_MUTED}; font-size:12px; background:transparent;")
         left.body.addWidget(tip)
@@ -246,6 +252,7 @@ class MainWindow(QMainWindow):
             it = QListWidgetItem(nb["name"])
             it.setData(NB_ROLE, nb["id"])
             it.setData(COLOR_ROLE, notebook_color(nb))
+            it.setData(HIDDEN_ROLE, bool(nb.get("hidden")))
             it.setFlags(it.flags() | Qt.ItemFlag.ItemIsEditable)
             self.nb_list.addItem(it)
             if nb["id"] == (select_id or self._open_id):
@@ -253,6 +260,7 @@ class MainWindow(QMainWindow):
         self.nb_list.blockSignals(False)
         self._refresh_open_marks()
         self._apply_nb_filter()
+        self.reveal_btn.setVisible(bool(self.vault.show_hidden))
 
     def _apply_nb_filter(self, *_):
         """依搜尋框隱藏不符合的筆記本。篩選時關閉拖曳排序（隱藏的列會讓排序結果難以預期）。"""
@@ -347,8 +355,55 @@ class MainWindow(QMainWindow):
                 act = sub.addAction(QIcon(pm), cname + ("（目前）" if ccode == cur else ""))
                 act.triggered.connect(lambda _=False, c=ccode, its=targets: [self.set_color(i, c) for i in its])
             m.addSeparator()
+            unhide = all(i.data(HIDDEN_ROLE) for i in targets)          # 只有「暫時顯示」時才會看到已隱藏的；全是已隱藏的就改成取消隱藏
+            if unhide:
+                m.addAction(f"取消隱藏 {len(targets)} 本" if multi else "取消隱藏", lambda: self.set_hidden(targets, False))
+            else:
+                m.addAction(f"隱藏選取的 {len(targets)} 本" if multi else "隱藏", lambda: self.set_hidden(targets, True))
             m.addAction(f"刪除選取的 {len(targets)} 本…" if multi else "刪除…", self.delete_selected)
         m.exec(self.nb_list.viewport().mapToGlobal(pos))
+
+    # ───────── 隱藏筆記本 ─────────
+    def set_hidden(self, items: list[QListWidgetItem], hidden: bool):
+        ids = [i.data(NB_ROLE) for i in items]
+        self.vault.set_notebooks_hidden(ids, hidden)
+        self._after_hidden_change()
+        if hidden:
+            self.toast(f"已隱藏 {len(ids)} 本筆記本（到「設定 → 隱藏筆記本」可以找回）", 6000)
+        else:
+            self.toast(f"已取消隱藏 {len(ids)} 本筆記本")
+
+    def hide_revealed(self):
+        """恢復隱藏（結束「暫時顯示」）。"""
+        self.vault.show_hidden = False
+        self._after_hidden_change()
+
+    def open_hidden_manager(self):
+        """設定裡的「隱藏筆記本…」。連名稱都是要藏的東西，所以這裡一律再輸入一次主密碼（即使已經解鎖）。"""
+        if not self.authenticate("隱藏筆記本", "這裡會列出所有筆記本（包含被隱藏的），請再輸入一次主密碼。", force=True):
+            return
+        dlg = HiddenDialog(self.vault, self)
+        dlg.exec()
+        if dlg.changed:
+            self._after_hidden_change()
+
+    def _after_hidden_change(self):
+        """隱藏狀態變了（或鎖定把「暫時顯示」收回去了）：重畫清單；正在看的那本若已看不到就關掉；行程表也要重算。"""
+        self.reload_notebooks()
+        visible = {nb["id"] for nb in self.vault.notebooks()}
+        if self._open_id is not None and self._open_id not in visible:
+            self.view.flush()
+            self.view.nb_id = None
+            self.view.clear()
+            self._open_id = None
+            self._refresh_open_marks()
+            if not self._schedule_visible():
+                self._show_locked()
+        if self._schedule_visible():
+            if self.vault.unlocked:
+                self.schedule.reload()
+            else:
+                self.schedule.clear()
 
     # ───────── 開啟 / 鎖定 ─────────
     def _lockscreen_enabled(self) -> bool:
@@ -390,8 +445,9 @@ class MainWindow(QMainWindow):
         grace = int(self.vault.get_setting("grace_minutes") or 0)
         return not (grace > 0 and self.vault.unlocked and time.time() - self._last_auth < grace * 60)
 
-    def authenticate(self, title: str, message: str = "") -> bool:
-        if not self._need_auth():
+    def authenticate(self, title: str, message: str = "", force: bool = False) -> bool:
+        """force=True：不管有沒有解鎖 / 免輸入的設定，一律要再輸入一次主密碼（給「隱藏筆記本」這類敏感操作用）。"""
+        if not force and not self._need_auth():
             return True
         dlg = AuthDialog(self.vault, title, message, self)
         ok = dlg.exec() == QDialog.DialogCode.Accepted and self.vault.unlocked
@@ -454,11 +510,14 @@ class MainWindow(QMainWindow):
     def lock_all(self):
         self.schedule.clear()
         self.view.clear()
-        self.vault.lock()
+        revealed = self.vault.show_hidden
+        self.vault.lock()                              # 同時收回「暫時顯示隱藏的筆記本」
         self._open_id = None
         self._last_auth = 0.0
         self._delete_ok_until = 0.0
         self._refresh_open_marks()
+        if revealed:
+            self.reload_notebooks()                    # 被隱藏的筆記本從清單上消失
         self._show_locked()
         if self._lockscreen_enabled():
             self.show_lockscreen()                     # 鎖定 = 整頁鎖定畫面，看不到筆記本清單
@@ -521,7 +580,10 @@ class MainWindow(QMainWindow):
             self.schedule.reload()           # 行程表開著：被刪的筆記本裡的行程也要從表上消失
         elif self._open_id is None:
             if not self._stay_unlocked():
+                revealed = self.vault.show_hidden
                 self.vault.lock()
+                if revealed:
+                    self.reload_notebooks()
             self._show_locked()
         self.toast(f"已刪除 {len(ids)} 本筆記本")
 
@@ -529,7 +591,8 @@ class MainWindow(QMainWindow):
     def open_settings(self):
         if not self.authenticate("設定", "請先輸入主密碼。"):
             return
-        SettingsDialog(self.vault, vault_dir(), self, cloud=self.cloud, app_settings=self.settings).exec()
+        SettingsDialog(self.vault, vault_dir(), self, cloud=self.cloud, app_settings=self.settings,
+                       hidden_cb=self.open_hidden_manager).exec()
         save_settings(self.settings)                # 瀏覽器偏好存在這台電腦的 config.json（不進加密資料、不同步）
 
     # ───────── 雲端同步 ─────────

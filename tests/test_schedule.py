@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import QApplication
 
 from notevault import cloudmerge as cm
 from notevault import schedule as S
+from notevault.widgets import HIDDEN_ROLE
 from notevault.vault import Vault
 
 FIX = json.loads((Path(__file__).parent / "fixtures" / "schedule_cases.json").read_text(encoding="utf-8"))
@@ -157,6 +158,11 @@ def test_page_delete_and_range(page):
 def test_event_dialog_roundtrip(qapp):
     from notevault.schedule_ui import EventDialog
     nbs = [{"id": "a", "name": "工作"}, {"id": "b", "name": "生活"}]
+    d0 = EventDialog(nbs, None, None, default_date="2026-12-10")
+    assert d0.nb.currentData() is None and d0.nb.count() == 3                       # 預設「不指定」：筆記本是選填
+    d0.text.setText("獨立行程")
+    d0._submit()
+    assert d0.result() == d0.DialogCode.Accepted and d0.result_data()["nb_id"] is None
     d = EventDialog(nbs, None, "b", default_date="2026-12-10")
     assert d.nb.currentData() == "b" and d.date.date().toString("yyyy-MM-dd") == "2026-12-10"
     d.text.setText("看牙醫")
@@ -221,3 +227,129 @@ def test_window_schedule_edit_does_not_get_overwritten_by_notebook_view(win):
     w._open_item(w._item_for(w.nb_id))
     assert w.view.data["notes"] == "筆記內容"
     assert next(e for e in w.view.data["entries"] if e["id"] == "w1")["done"] is True
+
+
+# ───────── v0.4.1：行程獨立（不必選筆記本）、隱藏的筆記本不顯示行程 ─────────
+def _stub_dialog(monkeypatch, nb_id, text="獨立行程"):
+    from notevault import schedule_ui
+    class Fake:
+        DialogCode = schedule_ui.EventDialog.DialogCode
+        def __init__(self, *a, **k): pass
+        def exec(self): return self.DialogCode.Accepted
+        def result_data(self):
+            return {"text": text, "date": TODAY, "start": "", "end": "", "note": "", "nb_id": nb_id}
+    monkeypatch.setattr(schedule_ui, "EventDialog", Fake)
+
+
+def test_add_event_without_notebook_goes_to_schedule_notebook(page, monkeypatch):
+    from notevault.vault import SCHEDULE_ID
+    p, v = page
+    assert v.schedule_notebook() is None
+    _stub_dialog(monkeypatch, None)
+    p.add_event()
+    assert v.schedule_notebook()["id"] == SCHEDULE_ID
+    assert [e["text"] for e in v.load_notebook(SCHEDULE_ID)["entries"]] == ["獨立行程"]
+    assert "獨立行程" in [e["text"] for e in p.events()]
+    assert all(e.get("text") != "獨立行程" for nb in p.ids for e in v.load_notebook(nb)["entries"])     # 沒有混進任何一本筆記本
+    p.reload()
+    assert "獨立行程" in [e["text"] for e in p.events()]                           # 重新讀也在
+    ev = next(e for e in p.events() if e["text"] == "獨立行程")
+    p._set_done(ev, True)
+    assert v.load_notebook(SCHEDULE_ID)["entries"][0]["done"] is True
+
+
+def test_add_event_with_notebook_is_optional_choice(page, monkeypatch):
+    p, v = page
+    _stub_dialog(monkeypatch, p.ids[1], "跟著生活")
+    p.add_event()
+    assert "跟著生活" in [e.get("text") for e in v.load_notebook(p.ids[1])["entries"]]
+    assert v.schedule_notebook() is None                                           # 沒選就不會建立行程表系統筆記本
+
+
+def test_page_works_with_no_notebooks_at_all(qapp, tmp_path, monkeypatch):
+    from notevault.schedule_ui import SchedulePage
+    v = Vault(tmp_path / "v")
+    v.create("pass-1234")
+    p = SchedulePage(v)
+    p.reload()
+    assert p.add_btn.isEnabled() and p.events() == []
+    _stub_dialog(monkeypatch, None, "第一筆")
+    p.add_event()
+    assert [e["text"] for e in p.events()] == ["第一筆"]
+    p.clear()
+    assert not p.add_btn.isEnabled() and p.events() == []
+    p.close()
+
+
+def test_events_of_hidden_notebooks_are_not_shown_until_revealed(page):
+    p, v = page
+    v.set_notebooks_hidden([p.ids[0]], True)
+    p.reload()
+    assert sorted(e["id"] for e in p.events()) == ["l1"]                           # 「工作」被隱藏：w1 w2 不顯示
+    v.show_hidden = True
+    p.reload()
+    assert sorted(e["id"] for e in p.events()) == ["l1", "w1", "w2"]
+
+
+# ───────── 主視窗：隱藏 ─────────
+def test_window_hide_selected_multi_and_reveal(win):
+    w = win
+    w.show()
+    w.vault.unlock("pass-1234")
+    n2 = w.vault.add_notebook("私人")["id"]
+    n3 = w.vault.add_notebook("日記")["id"]
+    w.reload_notebooks()
+    assert w.nb_list.count() == 3
+    items = [w._item_for(n2), w._item_for(n3)]
+    w.set_hidden(items, True)
+    assert w.nb_list.count() == 1 and w.nb_list.item(0).text() == "工作"           # 名稱完全從清單消失
+    assert not w.reveal_btn.isVisible()
+    w.vault.show_hidden = True
+    w.reload_notebooks()
+    assert w.nb_list.count() == 3 and w.reveal_btn.isVisible()
+    assert w._item_for(n2).data(HIDDEN_ROLE) is True and w._item_for(w.nb_id).data(HIDDEN_ROLE) is False
+    w.hide_revealed()
+    assert w.nb_list.count() == 1 and not w.reveal_btn.isVisible()
+    w.vault.show_hidden = True
+    w.reload_notebooks()
+    w.lock_all()                                                                   # 鎖定也會收回「暫時顯示」
+    assert w.nb_list.count() == 1 and w.vault.show_hidden is False
+
+
+def test_window_hiding_the_open_notebook_closes_it(win):
+    w = win
+    w.show()
+    w._open_item(w._item_for(w.nb_id))
+    assert w._open_id == w.nb_id
+    w.set_hidden([w._item_for(w.nb_id)], True)
+    assert w._open_id is None and w.view.nb_id is None and w.nb_list.count() == 0
+
+
+def test_window_hidden_manager_forces_password_and_applies(win, monkeypatch):
+    from notevault import app as main
+    w = win
+    w.show()
+    seen = {}
+    monkeypatch.setattr(w, "authenticate", lambda title, msg="", force=False: seen.setdefault("force", force) or True)
+    class FakeDlg:
+        changed = True
+        def __init__(self, vault, parent=None): vault.set_notebooks_hidden([w.nb_id], True)
+        def exec(self): return 1
+    monkeypatch.setattr(main, "HiddenDialog", FakeDlg)
+    w.open_hidden_manager()
+    assert seen["force"] is True and w.nb_list.count() == 0
+
+
+def test_hidden_dialog_toggles_and_reveal(qapp, tmp_path):
+    from notevault.dialogs import HiddenDialog
+    v = Vault(tmp_path / "v")
+    v.create("pass-1234")
+    a, b = v.add_notebook("A")["id"], v.add_notebook("B")["id"]
+    d = HiddenDialog(v)
+    d.rows[a].click()
+    assert d.changed and [n["name"] for n in v.notebooks()] == ["B"] and "已隱藏" in d.rows[a].text()
+    d.reveal.setChecked(True)
+    assert v.show_hidden and [n["name"] for n in v.notebooks()] == ["A", "B"]
+    d.rows[a].click()
+    assert [n["name"] for n in v.notebooks(include_hidden=True)] == ["A", "B"] and not any(n.get("hidden") for n in v.notebooks(include_hidden=True))
+    d.close()

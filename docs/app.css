@@ -67,6 +67,8 @@ button { cursor: pointer; }
 .nb.open { outline: 2px solid var(--pink); outline-offset: -2px; }
 .nb .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; }
 .nb .tag { font-size: 11px; color: var(--pink); border: 1px solid var(--pink); border-radius: 4px; padding: 0 5px; }
+.nb .tag.hid { color: var(--amber, #ffbb00); border-color: var(--amber, #ffbb00); }
+.reveal-btn { border-color: var(--amber, #ffbb00); color: var(--amber, #ffbb00); text-align: left; }
 .nb .more { background: none; border: 0; color: var(--muted); font-size: 20px; padding: 4px 8px; }
 
 /* 網址清單 */

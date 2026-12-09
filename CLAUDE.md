@@ -45,5 +45,10 @@
 - 合併：行程跟清單項目一樣不產生「【衝突備份】」副本（`cloudmerge.NO_CONFLICT_COPY_KINDS` ↔ `nvmerge.js`）；網址清單 `_urls()` / `NI.urlsOf` 一律排除 item 與 event。
 - 日期是本機日曆日字串 `YYYY-MM-DD`（不帶時區），「今天」一律用本機時間算。
 
+## v0.4.1 行程獨立 + 隱藏筆記本（DEVDOC §10.9）
+- 行程預設存在「行程表系統筆記本」（`vault.SCHEDULE_ID = "_schedule"` ↔ `NVVault.SCHEDULE_ID`），**`Vault.notebooks()` 不會回傳它**；`schedule_notebook(create=False)` 取得、第一次新增才 `create=True`。選填放進某本筆記本的行程仍存在那本裡。
+- 隱藏旗標是 `notebooks[i].hidden`，改動要更新 `nu`（沿用 `merge_index` 的 `nu` 較新者勝，**合併規則不用改**）。`notebooks(include_hidden=None)`：預設不回傳隱藏的；`vault.show_hidden`（`showHidden`）只在記憶體，`lock()` 會清掉。**所有畫面一律走 `notebooks()`**，別直接讀 `_index["notebooks"]`，否則會洩漏被隱藏的名稱。
+- 隱藏管理（桌面 `HiddenDialog` / PWA `hiddenSheet`）一律**強制再輸入主密碼**（`authenticate(force=True)`）。名稱本來就是明文存在 `vault.json`，隱藏只是畫面遮蔽——別對使用者說成「加密了名稱」。
+
 ## DEVDOC 索引
-- 1 概觀（含密碼與救援設計）｜2 檔案結構｜3 環境與相依｜4 打包｜5 Icon｜6 使用者資料｜7 測試｜8 踩雷｜9 變更紀錄｜10 雲端同步與 PWA（10.8 行程表）
+- 1 概觀（含密碼與救援設計）｜2 檔案結構｜3 環境與相依｜4 打包｜5 Icon｜6 使用者資料｜7 測試｜8 踩雷｜9 變更紀錄｜10 雲端同步與 PWA（10.8 行程表、10.9 行程獨立與隱藏筆記本）

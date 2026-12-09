@@ -49,6 +49,11 @@ NOTEBOOK_PALETTE = [("青", "#00e5ff"), ("紫", "#b57bff"), ("綠", "#00ff99"), 
 NOTEBOOK_COLORS = [c for _, c in NOTEBOOK_PALETTE]
 _COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
+# 行程表專用的「系統筆記本」：id 固定（兩台裝置各自建立也會合成同一本），不出現在筆記本清單，
+# 讓行程可以獨立存在、不必選筆記本。內容跟一般筆記本一樣加密、同步（雲端不用特別處理）。
+SCHEDULE_ID = "_schedule"
+SCHEDULE_NAME = "行程表"
+
 
 def notebook_color(nb: dict) -> str:
     """筆記本的顏色；舊版資料（沒有 color 欄位）依 id 算出固定顏色，不需要搬移資料。"""
@@ -136,6 +141,7 @@ class Vault:
         self._last: dict[str, dict] = {}      # 每本筆記本「最後存的/讀的明文」，存檔時拿來比對出哪些筆網址被改過（蓋時間戳用）
         self._mu = threading.RLock()          # 雲端同步在背景執行緒跑，會和介面同時動到索引 / 檔案 → 所有公開方法都用這把鎖
         self.on_change = None                 # 資料有寫入時呼叫（介面用它來排程雲端同步；可能在任何執行緒被呼叫）
+        self.show_hidden = False              # 「暫時顯示隱藏的筆記本」：只存在記憶體，鎖定 / 關閉程式就恢復隱藏
         self._load_index()
 
     # ───────── 索引（vault.json）─────────
@@ -264,6 +270,7 @@ class Vault:
 
     def lock(self) -> None:
         self._dek = None
+        self.show_hidden = False
 
     def change_password(self, old_password: str, new_password: str) -> None:
         dek = self._dek_from_password(old_password)
@@ -313,8 +320,43 @@ class Vault:
         self._save_index()
 
     # ───────── 筆記本清單（明文）─────────
-    def notebooks(self) -> list[dict]:
-        return [dict(nb) for nb in (self._index or {}).get("notebooks", [])]
+    def notebooks(self, include_hidden: bool | None = None) -> list[dict]:
+        """使用者看得到的筆記本。不含行程表的系統筆記本；被隱藏的（hidden）預設也不含，除非正在「暫時顯示」
+        （self.show_hidden）或明確傳 include_hidden=True（管理隱藏用）。所有介面都該走這裡，才不會漏出被隱藏的名稱。"""
+        show = self.show_hidden if include_hidden is None else include_hidden
+        return [dict(nb) for nb in (self._index or {}).get("notebooks", [])
+                if nb["id"] != SCHEDULE_ID and (show or not nb.get("hidden"))]
+
+    def schedule_notebook(self, create: bool = False) -> dict | None:
+        """行程表的系統筆記本。create=False 時還不存在就回 None（只是顯示行程表不該寫檔）；create=True 才建立。"""
+        for nb in self._index["notebooks"]:
+            if nb["id"] == SCHEDULE_ID:
+                return dict(nb)
+        if not create:
+            return None
+        nb = {"id": SCHEDULE_ID, "name": SCHEDULE_NAME, "system": "schedule", "color": NOTEBOOK_COLORS[0],
+              "created": time.time(), "updated": time.time(), "nu": _now_ms()}
+        self._index["notebooks"].append(nb)
+        self._save_index()
+        return dict(nb)
+
+    def set_notebooks_hidden(self, ids: list[str], hidden: bool) -> None:
+        """隱藏 / 取消隱藏（可多本）。旗標存在筆記本的索引資料裡，跟名稱 / 顏色一樣會同步（手機也跟著隱藏）。"""
+        changed = False
+        for nb_id in ids:
+            if nb_id == SCHEDULE_ID:
+                continue
+            nb = self._find(nb_id)
+            if bool(nb.get("hidden")) == bool(hidden):
+                continue
+            if hidden:
+                nb["hidden"] = True
+            else:
+                nb.pop("hidden", None)
+            nb["nu"] = _now_ms()
+            changed = True
+        if changed:
+            self._save_index()
 
     def _find(self, nb_id: str) -> dict:
         for nb in self._index["notebooks"]:
@@ -324,7 +366,7 @@ class Vault:
 
     def add_notebook(self, name: str) -> dict:
         # 顏色：挑目前用得最少的（平均分散，同樣少就依色盤順序）；之後固定不變
-        used = [nb.get("color") or notebook_color(nb) for nb in self._index["notebooks"]]
+        used = [nb.get("color") or notebook_color(nb) for nb in self._index["notebooks"] if nb["id"] != SCHEDULE_ID]
         color = min(NOTEBOOK_COLORS, key=lambda c: (used.count(c), NOTEBOOK_COLORS.index(c)))
         nb = {"id": uuid.uuid4().hex[:12], "name": name.strip() or "新筆記本", "color": color,
               "created": time.time(), "updated": time.time(), "nu": _now_ms()}
@@ -351,10 +393,12 @@ class Vault:
         self._save_index()
 
     def reorder_notebooks(self, ids: list[str]) -> None:
+        """依 ids 重新排列。沒列在 ids 裡的（被隱藏的、行程表系統筆記本）留在原本的位置，取消隱藏後不會亂掉。"""
         by_id = {nb["id"]: nb for nb in self._index["notebooks"]}
-        new = [by_id[i] for i in ids if i in by_id]
-        new += [nb for nb in self._index["notebooks"] if nb["id"] not in ids]
-        self._index["notebooks"] = new
+        seq = [by_id[i] for i in dict.fromkeys(ids) if i in by_id]
+        listed = {nb["id"] for nb in seq}
+        it = iter(seq)
+        self._index["notebooks"] = [next(it) if nb["id"] in listed else nb for nb in self._index["notebooks"]]
         self._index["order_u"] = _now_ms()
         self._save_index()
 
@@ -502,7 +546,8 @@ def _locked(fn):
 
 
 for _name in ("create", "unlock", "lock", "change_password", "reset_password_with_recovery", "new_recovery_key",
-              "wipe_everything", "get_setting", "set_setting", "notebooks", "add_notebook", "set_notebook_color",
+              "wipe_everything", "get_setting", "set_setting", "notebooks", "schedule_notebook", "set_notebooks_hidden",
+              "add_notebook", "set_notebook_color",
               "rename_notebook", "reorder_notebooks", "delete_notebook", "has_content", "load_notebook", "save_notebook",
               "sync_index", "apply_index", "adopt_index", "sync_blob_ids", "read_blob", "write_blob", "decrypt_blob",
               "merge_remote_blob"):

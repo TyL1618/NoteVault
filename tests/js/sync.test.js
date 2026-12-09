@@ -271,3 +271,20 @@ test('匯入桌面版檔案 + 匯出匯入備份', async () => {
   await v2.unlock(exp.password);
   assert.deepEqual((await v2.loadNotebook(exp.notebook.id)).entries.map(e => e.id), ['e1', 'e2']);
 });
+
+test('隱藏旗標與行程表系統筆記本（獨立行程）會同步到另一台', async () => {
+  const cloud = makeCloud();
+  const { a, nbId } = await firstDevice(cloud);
+  const b = await secondDevice(cloud, nbId);
+  await a.vault.setNotebooksHidden([nbId], true);
+  const s = await a.vault.scheduleNotebook(true), d = await a.vault.loadNotebook(s.id);
+  d.entries.push({ id: 'ev1', kind: 'event', text: '獨立行程', date: '2026-12-10', start: '', end: '', note: '', done: false, added: 1, url: '' });
+  await a.vault.saveNotebook(s.id, d);
+  await a.sync.syncNow(); await b.sync.syncNow();
+  assert.deepEqual(b.vault.notebooks().map(n => n.id), []);
+  assert.deepEqual(b.vault.notebooks({ includeHidden: true }).map(n => n.id), [nbId]);
+  assert.deepEqual((await b.vault.loadNotebook(s.id)).entries.map(e => e.id), ['ev1']);
+  await b.vault.setNotebooksHidden([nbId], false);
+  await b.sync.syncNow(); await a.sync.syncNow();
+  assert.deepEqual(a.vault.notebooks().map(n => n.id), [nbId]);
+});

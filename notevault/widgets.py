@@ -242,6 +242,7 @@ class EntryDelegate(QStyledItemDelegate):
 
 OPEN_ROLE = Qt.ItemDataRole.UserRole + 1
 COLOR_ROLE = Qt.ItemDataRole.UserRole + 2
+HIDDEN_ROLE = Qt.ItemDataRole.UserRole + 3          # True = 這本是「隱藏」的（只有在「暫時顯示隱藏的筆記本」時才會出現在清單上）
 
 
 class NotebookDelegate(QStyledItemDelegate):
@@ -313,14 +314,16 @@ class NotebookDelegate(QStyledItemDelegate):
         p.drawEllipse(QPointF(r.left() + 22, cy), 5, 5)
 
         tag_w = 0
-        if opened:
+        hidden = bool(index.data(HIDDEN_ROLE))
+        if opened or hidden:
+            tag = "開啟中" if opened else "已隱藏"
             f = QFont(Fonts.UI, 8)
             f.setBold(True)
             p.setFont(f)
-            tag_w = QFontMetrics(f).horizontalAdvance("開啟中") + 14
-            p.setPen(QColor(Colors.NEON_PINK))
+            tag_w = QFontMetrics(f).horizontalAdvance(tag) + 14
+            p.setPen(QColor(Colors.NEON_PINK if opened else Colors.AMBER))
             p.drawText(QRectF(r.right() - tag_w - 4, r.top(), tag_w, r.height()),
-                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, "開啟中")
+                       Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, tag)
         f = QFont(Fonts.UI, 11)
         f.setBold(selected or opened)
         p.setFont(f)

@@ -7,8 +7,9 @@ from pathlib import Path
 
 from PyQt6.QtCore import Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices, QGuiApplication, QIcon, QPixmap
-from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
-                             QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
+                             QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QVBoxLayout,
+                             QWidget)
 
 from notevault import browser, urltools
 from notevault import widgets
@@ -586,10 +587,86 @@ class ChangePasswordDialog(_Base):
         self.accept()
 
 
+class HiddenDialog(_Base):
+    """隱藏筆記本的管理：每本一列，眼睛按鈕切換「顯示 / 隱藏」；另有「暫時顯示隱藏的筆記本」（鎖定或關閉程式後自動恢復）。
+    被隱藏的筆記本不會出現在清單 / 行程表（連名稱都看不到）；旗標跟名稱一樣會同步，手機版也跟著隱藏。
+    注意：這是畫面上的遮蔽，名稱仍以明文存在 vault.json（內容才是加密的）。"""
+
+    def __init__(self, vault: Vault, parent=None):
+        super().__init__(parent, 460)
+        self.vault = vault
+        self.changed = False
+        self.setWindowTitle("隱藏筆記本")
+        self.lay.addWidget(_title("隱藏筆記本"))
+        self.lay.addWidget(_hint("被隱藏的筆記本不會出現在清單與行程表裡，連名稱都看不到（手機版也一樣）。\n"
+                                 "按眼睛切換：👁 = 顯示在清單，🙈 = 隱藏。也可以在清單上選取（可多本）→ 按右鍵 →「隱藏」。"))
+        self.rows: dict[str, QPushButton] = {}
+        box = QWidget()
+        col = QVBoxLayout(box)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(6)
+        nbs = vault.notebooks(include_hidden=True)
+        for nb in nbs:
+            row = QHBoxLayout()
+            name = QLabel(nb["name"])
+            name.setStyleSheet("background:transparent; font-size:14px;")
+            eye = QPushButton()
+            eye.setCheckable(True)
+            eye.setCursor(Qt.CursorShape.PointingHandCursor)
+            eye.setMinimumWidth(96)
+            eye.setChecked(bool(nb.get("hidden")))
+            eye.clicked.connect(lambda _=False, i=nb["id"], b=eye: self._toggle(i, b))
+            self._style(eye)
+            self.rows[nb["id"]] = eye
+            row.addWidget(name, 1)
+            row.addWidget(eye)
+            col.addLayout(row)
+        if not nbs:
+            col.addWidget(_hint("還沒有任何筆記本。", Colors.TEXT_MUTED))
+        col.addStretch(1)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setMinimumHeight(min(260, 40 + 38 * len(nbs)))
+        scroll.setWidget(box)
+        self.lay.addWidget(scroll, 1)
+
+        self.reveal = QCheckBox("暫時顯示隱藏的筆記本（鎖定或關閉程式後自動恢復隱藏）")
+        self.reveal.setChecked(vault.show_hidden)
+        self.reveal.toggled.connect(self._on_reveal)
+        self.lay.addWidget(self.reveal)
+        row = QHBoxLayout()
+        row.addStretch()
+        ok = _btn("完成", "primary")
+        ok.clicked.connect(self.accept)
+        row.addWidget(ok)
+        self.lay.addLayout(row)
+
+    @staticmethod
+    def _style(eye: QPushButton):
+        hidden = eye.isChecked()
+        eye.setText("🙈 已隱藏" if hidden else "👁 顯示中")
+        eye.setToolTip("按一下" + ("取消隱藏" if hidden else "隱藏"))
+        eye.setStyleSheet(f"QPushButton {{ padding:5px 10px; border-radius:6px; border:1px solid "
+                          f"{Colors.AMBER if hidden else Colors.BORDER_BRIGHT};"
+                          f"color:{Colors.AMBER if hidden else Colors.TEXT_PRIMARY}; background:transparent; }}")
+
+    def _toggle(self, nb_id: str, eye: QPushButton):
+        self.vault.set_notebooks_hidden([nb_id], eye.isChecked())
+        self._style(eye)
+        self.changed = True
+
+    def _on_reveal(self, on: bool):
+        self.vault.show_hidden = bool(on)
+        self.changed = True
+
+
 class SettingsDialog(_Base):
-    def __init__(self, vault: Vault, data_dir: Path, parent=None, cloud=None, app_settings: dict | None = None):
+    def __init__(self, vault: Vault, data_dir: Path, parent=None, cloud=None, app_settings: dict | None = None,
+                 hidden_cb=None):
         super().__init__(parent, 500)
         self.vault = vault
+        self.hidden_cb = hidden_cb                        # 開「隱藏筆記本」管理（主視窗提供：會先強制再輸入一次主密碼）；None = 不顯示
         self.data_dir = data_dir
         self.cloud = cloud
         self.app_settings = app_settings                  # 這台電腦的設定（config.json）；None = 不顯示瀏覽器選項
@@ -628,6 +705,8 @@ class SettingsDialog(_Base):
 
         self.lay.addSpacing(6)
         items = [("變更主密碼…", self._change_pw), ("重新產生救援碼…", self._new_recovery)]
+        if hidden_cb is not None:
+            items.append(("隱藏筆記本…（選哪些筆記本不顯示在清單上）", self._hidden))
         if cloud is not None:
             items.append(("雲端同步…（換電腦 / 電腦壞掉也救得回來，手機也能用）", self._cloud))
         items += [("備份資料到…（把加密檔複製成一個資料夾）", self._backup), ("開啟資料資料夾", self._open_dir)]
@@ -653,6 +732,10 @@ class SettingsDialog(_Base):
 
     def _change_pw(self):
         ChangePasswordDialog(self.vault, self).exec()
+
+    def _hidden(self):
+        if self.hidden_cb is not None:
+            self.hidden_cb()
 
     def _cloud(self):
         from notevault.cloudui import CloudDialog          # 延遲 import：cloudui 也會 import 這個模組

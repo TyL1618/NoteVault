@@ -1,7 +1,9 @@
-"""行程表頁（桌面版）：把「所有筆記本」裡的行程依日期排成一份，一眼看出哪一天哪個時段要做什麼。
+"""行程表頁（桌面版）：獨立的一頁，依日期排出哪一天哪個時段要做什麼。
 
-行程存在各自的筆記本內容裡（kind == "event"，資料規則見 schedule.py）；這一頁只是把所有筆記本的行程集中顯示 / 編輯，
-改完立刻存回該筆記本（vault.on_change 會排程雲端同步）。使用這一頁時主視窗不會同時開著某一本筆記本，所以不會互相覆蓋。
+行程預設存在專屬的「行程表」系統筆記本（vault.SCHEDULE_ID，不出現在筆記本清單）；新增時也可以選填放進某一本筆記本，
+那樣它會跟著那本筆記本（例如旅遊筆記本裡的行程）。這一頁把兩種來源集中顯示 / 編輯（kind == "event"，資料規則見 schedule.py），
+改完立刻存回所在的檔案（vault.on_change 會排程雲端同步）。使用這一頁時主視窗不會同時開著某一本筆記本，所以不會互相覆蓋。
+被隱藏的筆記本（vault.notebooks() 不回傳的）裡的行程不顯示，免得連標題都洩漏。
 """
 from __future__ import annotations
 
@@ -15,7 +17,7 @@ from notevault import schedule as S
 from notevault.dialogs import _Base, _btn, _hint, _title, confirm
 from notevault.fx import Panel
 from notevault.theme import Colors
-from notevault.vault import Vault, VaultError, notebook_color
+from notevault.vault import SCHEDULE_ID, Vault, VaultError, notebook_color
 from notevault.widgets import make_btn
 
 RANGES = [(7, "7 天"), (14, "14 天"), (30, "30 天"), (0, "全部")]
@@ -25,7 +27,7 @@ PERIOD_COLOR = {"allday": Colors.ACCENT_DIM, "dawn": Colors.NEON_PURPLE, "mornin
 
 # ───────────────────────── 編輯對話框 ─────────────────────────
 class EventDialog(_Base):
-    """新增 / 編輯一筆行程。新增時要選放在哪一本筆記本；編輯時筆記本固定（顯示但不能改）。"""
+    """新增 / 編輯一筆行程。「放進筆記本」是選填：預設「不指定」= 獨立存在行程表；編輯時固定（顯示但不能改）。"""
 
     def __init__(self, notebooks: list[dict], event: dict | None = None, default_nb: str | None = None,
                  default_date: str | None = None, parent=None):
@@ -70,16 +72,18 @@ class EventDialog(_Base):
         form.addRow("備註", self.note)
 
         self.nb = QComboBox()
+        self.nb.addItem("不指定（只放在行程表）", None)
         for nb in notebooks:
-            self.nb.addItem(nb["name"], nb["id"])
+            if nb["id"] != SCHEDULE_ID:
+                self.nb.addItem(nb["name"], nb["id"])
         if default_nb:
             i = self.nb.findData(default_nb)
             if i >= 0:
                 self.nb.setCurrentIndex(i)
         self.nb.setEnabled(not event)               # 編輯時不能換筆記本（要換就刪掉重建）
-        form.addRow("放在", self.nb)
+        form.addRow("放進筆記本（選填）", self.nb)
         self.lay.addLayout(form)
-        self.lay.addWidget(_hint("行程跟著所在的筆記本一起加密與同步；「行程表」頁會把所有筆記本的行程集中顯示。"))
+        self.lay.addWidget(_hint("行程預設獨立存放在「行程表」，一樣加密、會同步到手機；想讓它跟著某本筆記本的話再選。"))
         self.lay.addWidget(self.err)
 
         row = QHBoxLayout()
@@ -115,8 +119,6 @@ class EventDialog(_Base):
     def _submit(self):
         if not self.text.text().strip():
             return self.show_error("請輸入標題")
-        if self.nb.currentData() is None:
-            return self.show_error("還沒有任何筆記本，請先建立一本")
         if not self.allday.isChecked() and self.end_chk.isChecked() and self.end.time() <= self.start.time():
             return self.show_error("結束時間要晚於開始時間")
         self.accept()
@@ -142,13 +144,13 @@ class _Row(QFrame):
 
 
 class SchedulePage(Panel):
-    """所有筆記本的行程，依日期分組。reload() 重新從密碼庫讀；改動立刻存回該筆記本。"""
+    """行程依日期分組：來源 = 行程表系統筆記本 + 看得到的筆記本裡的行程。reload() 重新從密碼庫讀；改動立刻存回所在的檔案。"""
 
     def __init__(self, vault: Vault, parent=None):
         super().__init__("", parent, margins=(18, 14, 18, 14))
         self.vault = vault
         self.days = 14
-        self.last_nb: str | None = None                      # 新增時預設放進上次用的筆記本
+        self._loaded = False                                 # 已解鎖並讀過（沒讀過 / 已鎖定時不顯示任何東西）
         self._sources: list[tuple[dict, dict]] = []          # [(筆記本, 內容)]
         self._owner: dict[int, tuple[dict, dict]] = {}       # id(event dict) -> (筆記本, 內容)
 
@@ -190,14 +192,16 @@ class SchedulePage(Panel):
 
     # ── 資料 ──
     def clear(self):
-        self._sources, self._owner = [], {}
+        self._sources, self._owner, self._loaded = [], {}, False
         self._fill()
 
     def reload(self):
-        """從密碼庫重新讀所有筆記本的行程（要先解鎖）。"""
+        """從密碼庫重新讀行程（要先解鎖）：行程表系統筆記本（如果有）+ 目前看得到的筆記本。"""
         self._sources, self._owner = [], {}
-        if self.vault.unlocked:
-            for nb in self.vault.notebooks():
+        self._loaded = bool(self.vault.unlocked)
+        if self._loaded:
+            books = [b for b in (self.vault.schedule_notebook(), *self.vault.notebooks()) if b is not None]
+            for nb in books:
                 try:
                     self._sources.append((nb, self.vault.load_notebook(nb["id"])))
                 except VaultError:
@@ -231,7 +235,8 @@ class SchedulePage(Panel):
         evs = self.events()
         today = S.today_str()
         info = S.summary(evs, today, datetime.now().strftime("%H:%M"))
-        if not self._sources:
+        self.add_btn.setEnabled(self._loaded)
+        if not self._loaded:
             self.summary_lab.setText("")
         elif info["today"]:
             nxt = info["next"]
@@ -250,12 +255,12 @@ class SchedulePage(Panel):
         lay.setContentsMargins(0, 4, 8, 8)
         lay.setSpacing(6)
         groups = S.agenda(evs, today, self.days)
-        if not evs and self._sources:
-            lab = QLabel("還沒有任何行程\n按右上角「＋ 新增行程」；行程會跟著所在的筆記本一起加密、同步到手機")
+        if not evs and self._loaded:
+            lab = QLabel("還沒有任何行程\n按右上角「＋ 新增行程」；行程會加密、同步到手機")
             lab.setAlignment(Qt.AlignmentFlag.AlignCenter)
             lab.setStyleSheet(f"color:{Colors.TEXT_MUTED}; font-size:14px; background:transparent; padding:30px;")
             lay.addWidget(lab)
-        for g in groups if self._sources else []:
+        for g in groups if self._loaded else []:
             lay.addWidget(self._group_header(g, today))
             for e in g["events"]:
                 lay.addWidget(self._row(e, today, show_date=g["overdue"]))
@@ -279,7 +284,8 @@ class SchedulePage(Panel):
 
     def _row(self, e: dict, today: str, show_date: bool) -> QWidget:
         nb, _data = self._owner[id(e)]
-        color = notebook_color(nb)
+        standalone = nb["id"] == SCHEDULE_ID                   # 獨立的行程：中性色、不顯示筆記本標籤
+        color = Colors.TEXT_MUTED if standalone else notebook_color(nb)
         done = bool(e.get("done"))
         past = (not done and not show_date and e.get("date") == today and bool(e.get("start"))
                 and (e.get("end") or e["start"]) < datetime.now().strftime("%H:%M"))     # 今天已經結束的：淡化，視線留給接下來的
@@ -328,11 +334,12 @@ class SchedulePage(Panel):
             mid.addWidget(nl)
         lay.addLayout(mid, 1)
 
-        tag = QLabel(nb["name"])
-        tag.setStyleSheet(f"color:{color}; font-size:11px; border:1px solid {color}; border-radius:4px;"
-                          "padding:0 6px; background:transparent;")
-        tag.setMaximumWidth(140)
-        lay.addWidget(tag)
+        if not standalone:
+            tag = QLabel(nb["name"])
+            tag.setStyleSheet(f"color:{color}; font-size:11px; border:1px solid {color}; border-radius:4px;"
+                              "padding:0 6px; background:transparent;")
+            tag.setMaximumWidth(140)
+            lay.addWidget(tag)
 
         if past:
             fx = QGraphicsOpacityEffect(row)
@@ -359,26 +366,32 @@ class SchedulePage(Panel):
         m.exec(pos)
 
     def add_event(self, date: str | None = None):
-        nbs = self.vault.notebooks() if self.vault.unlocked else []
-        if not nbs:
+        if not self.vault.unlocked:
             return
-        dlg = EventDialog(nbs, None, self.last_nb or nbs[0]["id"], default_date=date, parent=self)
+        dlg = EventDialog(self.vault.notebooks(), None, None, default_date=date if isinstance(date, str) else None, parent=self)
         if dlg.exec() != dlg.DialogCode.Accepted:
             return
         d = dlg.result_data()
-        src = next(((nb, data) for nb, data in self._sources if nb["id"] == d["nb_id"]), None)
-        if src is None:
-            return
         ev = S.new_event(d["text"], d["date"], d["start"], d["end"], d["note"])
         if ev is None:
             return
-        self.last_nb = d["nb_id"]
+        nb_id = d["nb_id"] or SCHEDULE_ID
+        src = next(((nb, data) for nb, data in self._sources if nb["id"] == nb_id), None)
+        if src is None:
+            try:
+                nb = self.vault.schedule_notebook(create=True) if nb_id == SCHEDULE_ID else next(
+                    b for b in self.vault.notebooks() if b["id"] == nb_id)
+                src = (nb, self.vault.load_notebook(nb["id"]))
+            except (VaultError, StopIteration) as ex:
+                QMessageBox.warning(self, "無法新增", f"無法讀取要放的筆記本：{ex}")
+                return
+            self._sources.append(src)
         src[1].setdefault("entries", []).append(ev)
         self._save(*src)
 
     def edit_event(self, e: dict):
         nb, data = self._owner[id(e)]
-        dlg = EventDialog([nb], e, nb["id"], parent=self)
+        dlg = EventDialog([] if nb["id"] == SCHEDULE_ID else [nb], e, None if nb["id"] == SCHEDULE_ID else nb["id"], parent=self)
         if dlg.exec() != dlg.DialogCode.Accepted:
             return
         if dlg.deleted:

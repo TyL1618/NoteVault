@@ -3,7 +3,7 @@
   'use strict';
   const { Vault, notebookColor, PALETTE, VaultError, WrongPassword } = window.NVVault;
   const U = window.NVUrl, C = window.NVCrypto, NI = window.NVItems, NS = window.NVSched;
-  const APP_VERSION = '0.4.0';
+  const APP_VERSION = '0.4.1';
 
   /* ───────── Supabase（與 WealthMatrix / VaultMe / WorkPulse 同一個專案；公開金鑰，資料靠 RLS 保護） ───────── */
   const SB_URL = 'https://glbvqhfjqjsnboqkvgjg.supabase.co';
@@ -22,7 +22,7 @@
 
   const S = {
     vault: null, sync: null, sb: null, user: null, quick: null,
-    nbId: null, data: null, agenda: false, agendaData: [], tab: 'urls', itemTyping: false, q: '', selecting: false, picked: new Set(), notesOpen: false, nbQ: '',
+    nbId: null, data: null, agenda: false, agendaData: [], agendaLoaded: false, tab: 'urls', itemTyping: false, q: '', selecting: false, picked: new Set(), notesOpen: false, nbQ: '',
     syncState: 'off', syncText: '', modal: 0,
     cfg: Object.assign({ autolock: 5, agendaDays: 14 }, lsGet('notevault.cfg', {})),
     lastActive: Date.now(), hiddenAt: 0, deleteGraceUntil: 0,
@@ -93,7 +93,7 @@
 
   /* ───────── 鎖定 / 自動鎖定 ───────── */
   function lockNow(silent) {
-    S.vault.lock(); S.data = null; S.picked.clear(); S.selecting = false; S.agenda = false; S.agendaData = [];
+    S.vault.lock(); S.data = null; S.picked.clear(); S.selecting = false; S.agenda = false; S.agendaData = []; S.agendaLoaded = false;
     if (S.nbId) { S.nbId = null; }
     render(); if (!silent) toast('已鎖定');
     if (quickStatus().enrolled) showLockScreen();           // 有設定指紋 / PIN：直接跳出解鎖畫面
@@ -309,11 +309,12 @@
     const v = S.vault, q = S.nbQ.trim().toLowerCase();
     const list = v.notebooks().filter(n => !q || n.name.toLowerCase().includes(q));
     const rows = list.map(n => `<div class="nb ${n.id === S.nbId ? 'open' : ''}" data-act="openNb" data-id="${esc(n.id)}" style="--c:${notebookColor(n)}">
-        <span class="nm">${esc(n.name)}</span>${n.id === S.nbId ? '<span class="tag">開啟中</span>' : ''}
+        <span class="nm">${esc(n.name)}</span>${n.id === S.nbId ? '<span class="tag">開啟中</span>' : (n.hidden ? '<span class="tag hid">已隱藏</span>' : '')}
         <button class="more" data-act="nbMenu" data-id="${esc(n.id)}" aria-label="更多">⋯</button></div>`).join('');
     return `<div class="pane-head"><input class="search" id="nbSearch" placeholder="搜尋筆記本名稱" value="${esc(S.nbQ)}">
       <button class="btn small" data-act="addNb">＋ 新增</button></div>
-      <div class="pane-head" style="padding-top:0"><button class="btn block sched-btn ${S.agenda ? 'on' : ''}" data-act="agenda">📅 行程表<span class="muted small">　所有筆記本的行程，依日期排列</span></button></div>
+      <div class="pane-head" style="padding-top:0"><button class="btn block sched-btn ${S.agenda ? 'on' : ''}" data-act="agenda">📅 行程表<span class="muted small">　依日期排列，不必選筆記本</span></button></div>
+      ${v.showHidden ? '<div class="pane-head" style="padding-top:0"><button class="btn block reveal-btn" data-act="hideRevealed">👁 顯示隱藏中　點此收回</button></div>' : ''}
       <div class="scroll">${rows || `<div class="empty">${q ? '沒有符合的筆記本' : '還沒有筆記本，按右上「＋ 新增」'}</div>`}</div>
       <div class="small muted" style="padding:8px 14px">${v.unlocked ? '🔓 已解鎖' + (S.cfg.autolock ? `（閒置 ${S.cfg.autolock} 分鐘自動鎖定）` : '') : '🔒 已鎖定：點筆記本輸入主密碼'}</div>`;
   }
@@ -380,15 +381,18 @@
   }
 
   /* ───────── 行程表（所有筆記本的行程集中顯示；資料規則見 nvsched.js） ───────── */
+  const SCHEDULE_ID = NVVault.SCHEDULE_ID;
   const PERIOD_CLASS = { allday: 'allday', dawn: 'dawn', morning: 'morning', afternoon: 'afternoon', evening: 'evening' };
+  /** 來源 = 行程表系統筆記本（獨立的行程，有的話）+ 看得到的筆記本（被隱藏的不讀，免得連標題都洩漏）。 */
   async function loadAgenda() {
-    const out = [];
-    for (const nb of S.vault.notebooks()) { try { out.push({ nb, data: await S.vault.loadNotebook(nb.id) }); } catch (e) { /* 讀不出來的筆記本略過 */ } }
-    S.agendaData = out;
+    const out = [], sched = await S.vault.scheduleNotebook(false);
+    for (const nb of [sched, ...S.vault.notebooks()]) { if (!nb) continue; try { out.push({ nb, data: await S.vault.loadNotebook(nb.id) }); } catch (e) { /* 讀不出來的筆記本略過 */ } }
+    S.agendaData = out; S.agendaLoaded = true;
   }
-  const allEvents = () => {                         // 筆記本名稱 / 顏色以目前的清單為準（改名、刪除後不用重讀）
+  const isSched = nb => nb.id === SCHEDULE_ID;
+  const allEvents = () => {                         // 筆記本名稱 / 顏色以目前的清單為準（改名、刪除、隱藏後不用重讀）
     const now = new Map(S.vault.notebooks().map(n => [n.id, n])), out = [];
-    for (const { nb, data } of S.agendaData) { const cur = now.get(nb.id); if (cur) for (const e of NS.eventsOf(data.entries)) out.push({ e, nb: cur, data }); }
+    for (const { nb, data } of S.agendaData) { const cur = isSched(nb) ? nb : now.get(nb.id); if (cur) for (const e of NS.eventsOf(data.entries)) out.push({ e, nb: cur, data }); }
     return out;
   };
   const findEvent = (nbId, id) => allEvents().find(x => x.nb.id === nbId && x.e.id === id);
@@ -399,16 +403,16 @@
   function eventRowHtml(x, today, overdue) {
     const { e, nb } = x, p = NS.period(e), di = NS.dayInfo(e.date, today);
     const past = !e.done && !overdue && e.date === today && !!e.start && (e.end || e.start) < NS.hhmmNow();          // 今天已經結束的：淡化，視線留給接下來的
-    return `<div class="ev ${e.done ? 'done' : ''} ${past ? 'past' : ''}" style="--c:${notebookColor(nb)}">
+    return `<div class="ev ${e.done ? 'done' : ''} ${past ? 'past' : ''}" style="--c:${isSched(nb) ? 'var(--muted)' : notebookColor(nb)}">
         <input type="checkbox" data-act="toggleEvent" data-nb="${esc(nb.id)}" data-id="${esc(e.id)}" ${e.done ? 'checked' : ''} aria-label="完成">
         <div class="when" data-act="editEvent" data-nb="${esc(nb.id)}" data-id="${esc(e.id)}"><b>${esc(p === 'allday' ? '全天' : NS.timeText(e))}</b>
           <span class="per p-${PERIOD_CLASS[p]}">${esc(overdue ? `${di.md} 週${di.wd}` : (p === 'allday' ? '' : NS.PERIODS[p]))}</span></div>
-        <div class="what" data-act="editEvent" data-nb="${esc(nb.id)}" data-id="${esc(e.id)}"><div class="tt">${esc(e.text)}</div>${e.note ? `<div class="nn">${esc(e.note)}</div>` : ''}<div class="nb2">${esc(nb.name)}</div></div></div>`;
+        <div class="what" data-act="editEvent" data-nb="${esc(nb.id)}" data-id="${esc(e.id)}"><div class="tt">${esc(e.text)}</div>${e.note ? `<div class="nn">${esc(e.note)}</div>` : ''}${isSched(nb) ? '' : `<div class="nb2">${esc(nb.name)}</div>`}</div></div>`;
   }
   function agendaHtml() {
     const today = NS.todayStr(), evs = allEvents().map(x => x.e), info = NS.summary(evs, today, NS.hhmmNow());
     let sum = '';
-    if (S.agendaData.length) {
+    if (S.agendaLoaded) {
       const nx = info.next, nxText = nx ? `　下一個：${nx.date === today ? nx.start : NS.dayInfo(nx.date, today).rel + ' ' + nx.start} ${esc(nx.text)}` : '';
       sum = info.today ? `今天 <b>${info.today}</b> 件，還剩 <b>${info.today_left}</b> 件${nxText}` : `今天沒有行程${nxText}`;
     }
@@ -422,7 +426,7 @@
     return `<div class="pane-head"><h2>📅 行程表</h2></div>
       <div class="tabs">${[[7, '7 天'], [14, '14 天'], [30, '30 天'], [0, '全部']].map(([n, l]) => `<button class="chip ${S.cfg.agendaDays === n ? 'on' : ''}" data-act="agendaRange" data-days="${n}">${l}</button>`).join('')}</div>
       ${sum ? `<div class="ag-sum">${sum}</div>` : ''}
-      <div class="scroll">${evs.length ? body : body + (S.agendaData.length ? '<div class="empty">還沒有任何行程<br>按右下角 ＋ 新增；行程會跟著所在的筆記本一起加密與同步</div>' : '<div class="empty">還沒有筆記本<br>先在筆記本清單新增一本，行程會存在筆記本裡</div>')}</div>
+      <div class="scroll">${evs.length ? body : body + (S.agendaLoaded ? '<div class="empty">還沒有任何行程<br>按右下角 ＋ 新增；行程會加密並同步到其他裝置</div>' : '')}</div>
       <button class="fab" data-act="addEvent" aria-label="新增行程">＋</button>`;
   }
   /** 新增 / 編輯行程的底部面板。回傳 {text,date,start,end,note,nb} | {del:true} | null */
@@ -436,7 +440,7 @@
       <div class="row2"><label class="field"><span>開始</span><input id="ev_s" type="time" value="${esc(e0.start || '09:00')}"></label>
         <label class="field"><span>結束（選填）</span><input id="ev_e" type="time" value="${esc(e0.end || '')}"></label></div>
       <label class="field"><span>備註（選填）</span><input id="ev_n" value="${esc(e0.note || '')}" autocomplete="off" maxlength="${NS.MAX_NOTE}" placeholder="地點、要帶的東西…"></label>
-      <label class="field"><span>放在哪一本筆記本${ev ? '（編輯時不能換）' : ''}</span><select id="ev_nb" ${ev ? 'disabled' : ''}>${nbs.map(n => `<option value="${esc(n.id)}" ${n.id === defNb ? 'selected' : ''}>${esc(n.name)}</option>`).join('')}</select></label>
+      <label class="field"><span>放進筆記本（選填${ev ? '，編輯時不能換' : ''}）</span><select id="ev_nb" ${ev ? 'disabled' : ''}><option value="">不指定（只放在行程表）</option>${nbs.filter(n => !isSched(n)).map(n => `<option value="${esc(n.id)}" ${n.id === defNb ? 'selected' : ''}>${esc(n.name)}</option>`).join('')}</select></label>
       <div class="small" id="ev_msg" style="color:#ff8a9e;min-height:18px"></div>
       <div class="actions">${ev ? '<button class="btn danger" data-r="del" style="margin-right:auto">刪除</button>' : ''}<button class="btn" data-r="">取消</button><button class="btn primary" data-r="ok">儲存</button></div>`,
     { sticky: true, noFocus: !!ev, setup: (ov, close) => {
@@ -452,10 +456,17 @@
         if (!NS.validDate(date)) return msg('請選擇日期');
         if (!all && !NS.validTime(s)) return msg('請選擇開始時間，或勾選「全天」');
         if (en && NS.validTime(en) && en <= s) return msg('結束時間要晚於開始時間');
-        if (!q('ev_nb').value) return msg('還沒有任何筆記本，請先建立一本');
         close({ text, date, start: s, end: en, note: q('ev_n').value.trim(), nb: q('ev_nb').value });
       });
     } });
+  }
+  /** 取得（必要時建立）某個來源：'' = 行程表系統筆記本。找不到回傳 null。 */
+  async function agendaSource(nbId) {
+    let src = S.agendaData.find(x => x.nb.id === (nbId || SCHEDULE_ID)); if (src) return src;
+    try {
+      const nb = nbId ? S.vault.notebooks().find(n => n.id === nbId) : await S.vault.scheduleNotebook(true); if (!nb) return null;
+      src = { nb, data: await S.vault.loadNotebook(nb.id) }; S.agendaData.push(src); return src;
+    } catch (e) { toast('無法讀取：' + e.message, 4000); return null; }
   }
   async function saveAgendaNb(nbId) {
     const src = S.agendaData.find(x => x.nb.id === nbId); if (!src) return;
@@ -472,17 +483,16 @@
     },
     agendaRange(el) { S.cfg.agendaDays = +el.dataset.days; lsSet('notevault.cfg', S.cfg); render(false); },
     async addEvent() {
-      const nbs = S.vault.notebooks(); if (!nbs.length) return toast('還沒有筆記本：先在筆記本清單新增一本');
-      const r = await eventSheet(null, nbs, S.cfg.agendaNb && nbs.some(n => n.id === S.cfg.agendaNb) ? S.cfg.agendaNb : nbs[0].id);
+      const r = await eventSheet(null, S.vault.notebooks(), '');
       if (!r || r.del) return;
-      const src = S.agendaData.find(x => x.nb.id === r.nb); if (!src) return;
       const ev = NS.newEvent(r.text, r.date, r.start, r.end, r.note, newId(), Date.now() / 1000); if (!ev) return;
-      src.data.entries.push(ev); S.cfg.agendaNb = r.nb; lsSet('notevault.cfg', S.cfg);
-      await saveAgendaNb(r.nb); render(false);
+      const src = await agendaSource(r.nb); if (!src) return;
+      src.data.entries.push(ev);
+      await saveAgendaNb(src.nb.id); render(false);
     },
     async editEvent(el) {
       const x = findEvent(el.dataset.nb, el.dataset.id); if (!x) return;
-      const r = await eventSheet(x.e, [x.nb], x.nb.id); if (!r) return;
+      const r = await eventSheet(x.e, isSched(x.nb) ? [] : [x.nb], isSched(x.nb) ? '' : x.nb.id); if (!r) return;
       if (r.del) { x.data.entries = x.data.entries.filter(y => y !== x.e); await saveAgendaNb(x.nb.id); render(false); return toast(`已刪除「${x.e.text}」`); }
       const [s, en] = NS.cleanTimes(r.start, r.end);
       Object.assign(x.e, { text: r.text.slice(0, NS.MAX_TEXT), date: r.date, start: s, end: en, note: r.note.slice(0, NS.MAX_NOTE) });
@@ -529,6 +539,7 @@
       const id = el.dataset.id, nb = S.vault.notebooks().find(n => n.id === id), all = S.vault.notebooks(), i = all.findIndex(n => n.id === id);
       const r = await menuSheet(nb.name, [{ id: 'rename', label: '改名' }, { id: 'color', label: '變更顏色' },
         ...(i > 0 ? [{ id: 'up', label: '往上移' }] : []), ...(i < all.length - 1 ? [{ id: 'down', label: '往下移' }] : []),
+        { id: nb.hidden ? 'unhide' : 'hide', label: nb.hidden ? '取消隱藏' : '隱藏這本（從清單消失）' },
         { id: 'del', label: '刪除這本筆記本', danger: true }]);
       if (r === 'rename') { const n = await askText('改名', '新名稱', nb.name); if (n != null) { await S.vault.renameNotebook(id, n); render(); touched(); } }
       else if (r === 'color') {
@@ -540,8 +551,15 @@
         const ids = all.map(n => n.id); ids.splice(i, 1); ids.splice(r === 'up' ? i - 1 : i + 1, 0, id);
         await S.vault.reorderNotebooks(ids); render(); touched();
       }
+      else if (r === 'hide' || r === 'unhide') {
+        await S.vault.setNotebooksHidden([id], r === 'hide');
+        if (r === 'hide' && S.nbId === id && !S.vault.showHidden) { S.nbId = null; S.data = null; }
+        render(); touched(); toast(r === 'hide' ? '已隱藏（到「設定 → 隱藏筆記本」可以找回）' : '已取消隱藏', 4000);
+      }
       else if (r === 'del') await deleteNotebooks([id]);
     },
+    /** 結束「暫時顯示隱藏的筆記本」。 */
+    hideRevealed() { S.vault.showHidden = false; if (S.nbId && !S.vault.notebooks().some(n => n.id === S.nbId)) { S.nbId = null; S.data = null; } if (S.agenda) loadAgenda().then(() => render(false)); else render(false); },
 
     toggleNotes() { S.notesOpen = !S.notesOpen; render(false); },
     setTab(el) { S.tab = el.dataset.tab === 'list' ? 'list' : 'urls'; S.q = ''; render(false); },
@@ -797,7 +815,7 @@
         <div class="small muted">指紋：${qs.bio ? '✓ 已啟用' : '未啟用'}　6 位數 PIN：${qs.pin ? '✓ 已設定' : '未設定'}<br>開啟 App 時用指紋 / PIN 解鎖，不必每次輸入主密碼。</div>
         <div class="row"><button class="btn" data-r="quick">${qs.enrolled ? '重設快速解鎖' : '設定指紋 / PIN'}</button>${qs.enrolled ? '<button class="btn" data-r="quickoff">關閉快速解鎖</button>' : ''}</div>
         <h4>安全</h4><div class="row">
-        <button class="btn" data-r="chpw">更改主密碼</button><button class="btn" data-r="newrec">重新產生救援碼</button></div>
+        <button class="btn" data-r="chpw">更改主密碼</button><button class="btn" data-r="newrec">重新產生救援碼</button><button class="btn" data-r="hidden">隱藏筆記本…</button></div>
         <label class="field"><span>閒置自動鎖定</span><select id="autolock">${[[0, '不自動鎖定'], [1, '1 分鐘'], [3, '3 分鐘'], [5, '5 分鐘'], [15, '15 分鐘'], [60, '1 小時']].map(([m, l]) => `<option value="${m}" ${S.cfg.autolock === m ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
         <h4>備份</h4><div class="row"><button class="btn" data-r="export">下載加密備份檔</button></div>
         <div class="small muted">備份檔內容仍是密文，需要主密碼或救援碼才能開。建議偶爾下載一份放在別處。</div>
@@ -819,8 +837,29 @@
     if (r.act === 'quickoff') { S.quick.clear(); S.quick.setOptOut(S.vault.vaultId); return toast('已關閉快速解鎖，之後用主密碼解鎖'); }
     if (r.act === 'chpw') return changePassword();
     if (r.act === 'newrec') return newRecovery();
+    if (r.act === 'hidden') return hiddenSheet();
     if (r.act === 'export') return exportBackup();
     if (r.act === 'wipe') return wipeLocal();
+  }
+  /** 隱藏筆記本管理：列出所有筆記本（含被隱藏的），打勾 = 隱藏；連名稱都是要藏的東西，所以一律再輸入一次主密碼。 */
+  async function hiddenSheet() {
+    if (!(await askPassword('隱藏筆記本：請再輸入一次主密碼', { verifyOnly: true, hint: '這裡會列出所有筆記本（包含被隱藏的）。' }))) return;
+    const v = S.vault, all = v.notebooks({ includeHidden: true });
+    await sheet(`<h3>隱藏筆記本</h3><div class="small muted">打勾的筆記本不會出現在清單與行程表（連名稱都看不到），其他裝置同步後也一樣。</div>
+        <div class="menu">${all.map(n => `<label class="row" style="margin:6px 0"><input type="checkbox" data-id="${esc(n.id)}" ${n.hidden ? 'checked' : ''}> <span>${esc(n.name)}</span></label>`).join('') || '<div class="empty">還沒有筆記本</div>'}</div>
+        <label class="row small"><input type="checkbox" id="reveal" ${v.showHidden ? 'checked' : ''}> 暫時顯示隱藏的筆記本（鎖定後自動恢復隱藏）</label>
+        <div class="actions"><button class="btn primary" data-r="ok">完成</button></div>`,
+    { setup: (ov, close) => {
+      ov.addEventListener('change', async e => {
+        const cb = e.target; if (!(cb instanceof HTMLInputElement)) return;
+        if (cb.id === 'reveal') { v.showHidden = cb.checked; return; }
+        if (cb.dataset.id) { await v.setNotebooksHidden([cb.dataset.id], cb.checked); touched(); }
+      });
+      ov.addEventListener('click', e => { if (e.target.closest('[data-r]')) close(true); });
+    } });
+    if (S.nbId && !v.notebooks().some(n => n.id === S.nbId)) { S.nbId = null; S.data = null; }
+    if (S.agenda) await loadAgenda();
+    render(true);
   }
   async function changePassword() {
     const old = await askText('更改主密碼', '目前的主密碼', '', { type: 'password' }); if (old == null) return;

@@ -196,3 +196,63 @@ def test_notebook_colors_spread_and_persist(vault, tmp_path):
     # 舊資料（沒有 color 欄位）：依 id 算出固定顏色，不會每次不一樣
     legacy = {"id": "0123456789ab", "name": "舊的"}
     assert notebook_color(legacy) == notebook_color(legacy) in NOTEBOOK_COLORS
+
+
+# ───────── v0.4.1：隱藏筆記本 + 行程表系統筆記本 ─────────
+def test_hide_notebooks_multi_and_unhide(vault, tmp_path):
+    a, b, c = (vault.add_notebook(n) for n in "ABC")
+    vault.set_notebooks_hidden([a["id"], c["id"]], True)
+    assert [n["name"] for n in vault.notebooks()] == ["B"]                      # 預設連名稱都不回傳
+    assert [n["name"] for n in vault.notebooks(include_hidden=True)] == ["A", "B", "C"]
+    assert [n["name"] for n in Vault(tmp_path).notebooks()] == ["B"]            # 重開仍然隱藏（旗標有存檔）
+    vault.set_notebooks_hidden([a["id"]], False)
+    assert [n["name"] for n in vault.notebooks()] == ["A", "B"]
+    assert "hidden" not in vault.notebooks(include_hidden=True)[0]
+
+
+def test_hide_bumps_nu_so_it_syncs_like_rename(vault):
+    a = vault.add_notebook("A")
+    before = vault.notebooks()[0]["nu"]
+    vault.set_notebooks_hidden([a["id"]], True)
+    assert vault.notebooks(include_hidden=True)[0]["nu"] > before
+    nu = vault.notebooks(include_hidden=True)[0]["nu"]
+    vault.set_notebooks_hidden([a["id"]], True)                                 # 沒變就不動
+    assert vault.notebooks(include_hidden=True)[0]["nu"] == nu
+
+
+def test_show_hidden_is_memory_only_and_lock_resets_it(vault, tmp_path):
+    a = vault.add_notebook("A")
+    vault.set_notebooks_hidden([a["id"]], True)
+    vault.show_hidden = True
+    assert [n["name"] for n in vault.notebooks()] == ["A"]
+    assert not Vault(tmp_path).show_hidden                                      # 不寫進檔案
+    vault.unlock("correct horse")
+    vault.lock()
+    assert vault.show_hidden is False and vault.notebooks() == []
+
+
+def test_reorder_keeps_hidden_notebooks_in_place(vault):
+    a, b, c, d = (vault.add_notebook(n) for n in "ABCD")
+    vault.set_notebooks_hidden([b["id"]], True)
+    vault.reorder_notebooks([d["id"], c["id"], a["id"]])                        # 清單上看到的只有 A C D
+    assert [n["name"] for n in vault.notebooks(include_hidden=True)] == ["D", "B", "C", "A"]
+    vault.set_notebooks_hidden([b["id"]], False)
+    assert [n["name"] for n in vault.notebooks()] == ["D", "B", "C", "A"]
+
+
+def test_schedule_notebook_is_system_hidden_from_list_and_created_lazily(vault, tmp_path):
+    from notevault.vault import SCHEDULE_ID
+    vault.add_notebook("A")
+    assert vault.schedule_notebook() is None and not (tmp_path / "vault.json").read_text("utf-8").count(SCHEDULE_ID)
+    nb = vault.schedule_notebook(create=True)
+    assert nb["id"] == SCHEDULE_ID and vault.schedule_notebook(create=True)["id"] == SCHEDULE_ID
+    assert [n["name"] for n in vault.notebooks()] == ["A"]                      # 不出現在筆記本清單
+    assert [n["id"] for n in vault.notebooks(include_hidden=True)].count(SCHEDULE_ID) == 0
+    vault.set_notebooks_hidden([SCHEDULE_ID], True)                             # 不能被「隱藏」亂動
+    assert "hidden" not in vault.schedule_notebook()
+    vault.unlock("correct horse")
+    d = vault.load_notebook(SCHEDULE_ID)
+    d["entries"].append({"id": "e1", "kind": "event", "text": "x", "date": "2026-12-10", "url": ""})
+    vault.save_notebook(SCHEDULE_ID, d)
+    assert vault.load_notebook(SCHEDULE_ID)["entries"][0]["id"] == "e1"
+    assert SCHEDULE_ID in vault.sync_blob_ids()                                 # 會跟著雲端同步
