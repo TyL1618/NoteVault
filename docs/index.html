@@ -2,7 +2,7 @@
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>NoteVault 加密筆記本</title>
 <meta name="description" content="網址、帳號密碼與筆記集中管理：AES-256 加密、離線可用、跨裝置雲端同步（只上傳密文）">
 <meta name="theme-color" content="#080d14">
@@ -40,7 +40,7 @@
     </div>
     <div id="lk-pin" class="hidden">
       <p class="muted">輸入 6 位數 PIN</p>
-      <input id="lk-pin-input" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" placeholder="● ● ● ● ● ●" aria-label="6 位數 PIN">
+      <input id="lk-pin-input" type="text" class="pw-mask" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" placeholder="● ● ● ● ● ●" aria-label="6 位數 PIN">
     </div>
     <div id="lk-err" class="lk-err" role="alert"></div>
     <button class="link-btn hidden" id="lk-to-pin" type="button">改用 PIN 解鎖</button>

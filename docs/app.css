@@ -95,15 +95,19 @@ button { cursor: pointer; }
 .item .x { background: none; border: 0; color: var(--muted); font-size: 16px; padding: 10px 12px; }
 .item .x:hover { color: #ff6b81; }
 .list-foot { border-top: 1px solid var(--border); padding-bottom: calc(10px + var(--safe-b)); }
-.notes { padding: 0 12px 10px; }
-.notes textarea { width: 100%; min-height: 130px; resize: vertical; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+/* 筆記框：開著時撐滿剩下的高度（不再只佔一小塊、下面一片空白）；網址清單只佔它需要的高度（最多 40%），沒有網址就整塊都給筆記 */
+.notes { padding: 0 12px 10px; flex: 1 1 auto; min-height: 150px; display: flex; }
+.notes textarea { width: 100%; flex: 1; resize: none; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+.main:has(> .notes) > .scroll { flex: 0 1 auto; max-height: 40%; }
+/* 搜尋列在最底部：離螢幕下緣留一段距離；右邊讓出 ＋ 浮動按鈕的位置 */
+.search-foot { padding: 8px calc(84px + var(--safe-r)) calc(18px + var(--safe-b)) 12px; border-top: 1px solid var(--border); }
 .notes textarea:focus { border-color: var(--accent); outline: none; }
 .fab { position: fixed; right: calc(18px + var(--safe-r)); bottom: calc(18px + var(--safe-b)); width: 56px; height: 56px; border-radius: 50%; border: 0;
   background: linear-gradient(135deg, var(--pink), var(--accent)); color: #041018; font-size: 30px; font-weight: 700; box-shadow: 0 6px 22px rgba(0,229,255,.35); z-index: 5; }
 
 /* 彈出視窗 / 底部面板 */
-.overlay { position: fixed; inset: 0; background: rgba(2,6,12,.72); display: flex; align-items: flex-end; justify-content: center; z-index: 35; }   /* 要蓋過鎖定畫面（z-index 30），才能在鎖定畫面上輸入主密碼 */
-.sheet { background: var(--surface); border: 1px solid var(--border-bright); border-radius: 16px 16px 0 0; width: min(560px, 100%); max-height: 92vh; overflow-y: auto;
+.overlay { position: fixed; left: 0; right: 0; top: var(--vvt, 0px); height: var(--vvh, 100%); background: rgba(2,6,12,.72); display: flex; align-items: flex-end; justify-content: center; z-index: 35; }   /* 要蓋過鎖定畫面（z-index 30），才能在鎖定畫面上輸入主密碼 */
+.sheet { background: var(--surface); border: 1px solid var(--border-bright); border-radius: 16px 16px 0 0; width: min(560px, 100%); max-height: min(92vh, calc(var(--vvh, 100vh) - 8px)); overflow-y: auto;
   padding: 18px 16px calc(16px + var(--safe-b)); }
 @media (min-width: 640px) { .overlay { align-items: center; } .sheet { border-radius: 16px; } }
 .sheet h3 { margin: 0 0 12px; font-size: 17px; }
@@ -171,3 +175,10 @@ button { cursor: pointer; }
 .p-allday { color: var(--accent-dim); } .p-dawn { color: #b980ff; } .p-morning { color: var(--amber); } .p-afternoon { color: var(--accent); } .p-evening { color: var(--pink); }
 .row2 { display: flex; gap: 10px; } .row2 .field { flex: 1; min-width: 0; }
 @media (max-width: 420px) { 
+/* 密碼類欄位的「遮罩文字框」（type=text + 圓點）：不是 type=password，瀏覽器就不會跳出存好的密碼 */
+.pw-mask { -webkit-text-security: disc; text-security: disc; }
+/* 筆記本長按多選 */
+.nb { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.nb.picked { background-color: color-mix(in srgb, var(--accent) 16%, var(--surface)); outline: 2px solid var(--accent); outline-offset: -2px; }
+.nb input[type=checkbox] { width: 20px; height: 20px; flex: none; accent-color: var(--accent); pointer-events: none; }
+.sel-bar { gap: 6px; flex-wrap: wrap; }

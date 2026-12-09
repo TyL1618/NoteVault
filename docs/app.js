@@ -3,7 +3,7 @@
   'use strict';
   const { Vault, notebookColor, PALETTE, VaultError, WrongPassword } = window.NVVault;
   const U = window.NVUrl, C = window.NVCrypto, NI = window.NVItems, NS = window.NVSched;
-  const APP_VERSION = '0.4.2';
+  const APP_VERSION = '0.4.4';
 
   /* ───────── Supabase（與 WealthMatrix / VaultMe / WorkPulse 同一個專案；公開金鑰，資料靠 RLS 保護） ───────── */
   const SB_URL = 'https://glbvqhfjqjsnboqkvgjg.supabase.co';
@@ -22,7 +22,7 @@
 
   const S = {
     vault: null, sync: null, sb: null, user: null, quick: null,
-    nbId: null, data: null, agenda: false, agendaData: [], agendaLoaded: false, tab: 'urls', itemTyping: false, q: '', selecting: false, picked: new Set(), notesOpen: false, nbQ: '',
+    nbId: null, data: null, agenda: false, agendaData: [], agendaLoaded: false, nbSel: false, nbPicked: new Set(), tab: 'urls', itemTyping: false, q: '', selecting: false, picked: new Set(), notesOpen: false, nbQ: '',
     syncState: 'off', syncText: '', modal: 0,
     cfg: Object.assign({ autolock: 5, agendaDays: 14 }, lsGet('notevault.cfg', {})),
     lastActive: Date.now(), hiddenAt: 0, deleteGraceUntil: 0,
@@ -52,7 +52,8 @@
     return new Promise(resolve => {
       const root = $('#sheet-root'), ov = document.createElement('div');
       ov.className = 'overlay'; ov.innerHTML = `<div class="sheet" role="dialog" aria-modal="true">${html}</div>`;
-      root.appendChild(ov); S.modal++; ov.noBack = !!(opts && opts.noBack); syncHist();
+      root.appendChild(ov); hardenTree(ov); S.modal++; ov.noBack = !!(opts && opts.noBack); syncHist();
+      ov.addEventListener('focusin', e => { if (e.target.matches('input,textarea,select')) setTimeout(() => e.target.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 300); });   // 鍵盤跳出來後把正在輸入的欄位捲到看得到
       const close = v => { if (!ov.isConnected) return; ov.remove(); S.modal--; resolve(v); syncHist(); };
       ov.addEventListener('click', e => { if (e.target === ov && !(opts && opts.sticky)) close(undefined); });
       ov.close = close;
@@ -60,8 +61,22 @@
       if (opts && opts.setup) opts.setup(ov, close);
     });
   }
+  /* ───────── 不要讓瀏覽器 / 密碼管理員亂跳「已儲存的密碼」 ─────────
+   * 只有「解鎖輸入主密碼」那一格（data-autofill）和雲端登入欄位保留自動填入；其餘所有輸入框一律 autocomplete=off，
+   * 而 type=password 的（PIN、驗證主密碼、網址的密碼…）改成「遮罩文字框」（type=text + CSS 圓點），瀏覽器就不會當成登入欄位、
+   * 也不會把存好的密碼塞進搜尋 / 新增的欄位。頁面上也不能留任何隱藏的 password 欄位（Chrome 會因此把附近的文字框當成帳號欄）。 */
+  function hardenInput(el) {
+    if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) || el.hasAttribute('data-autofill') || el.dataset.hardened) return;
+    el.dataset.hardened = '1';
+    if (el.type === 'checkbox' || el.type === 'file' || el.type === 'date' || el.type === 'time') return;
+    el.setAttribute('autocomplete', 'off');
+    if (el instanceof HTMLInputElement && el.type === 'password') { el.type = 'text'; el.classList.add('pw-mask'); el.setAttribute('autocapitalize', 'off'); el.setAttribute('autocorrect', 'off'); el.spellcheck = false; }
+  }
+  const hardenTree = root => { if (root.nodeType !== 1) return; hardenInput(root); root.querySelectorAll && root.querySelectorAll('input,textarea').forEach(hardenInput); };
+  new MutationObserver(ms => { for (const m of ms) m.addedNodes.forEach(hardenTree); }).observe(document.body, { childList: true, subtree: true });
+
   const askText = (title, label, value, opts) => sheet(
-    `<h3>${esc(title)}</h3><label class="field"><span>${esc(label)}</span><input id="v" type="${(opts && opts.type) || 'text'}" value="${esc(value || '')}" autocomplete="off"></label>
+    `<h3>${esc(title)}</h3><label class="field"><span>${esc(label)}</span><input id="v" type="${(opts && opts.type) || 'text'}" value="${esc(value || '')}" ${opts && opts.autofill ? 'data-autofill="1" autocomplete="current-password"' : 'autocomplete="off"'}></label>
      ${(opts && opts.hint) ? `<div class="small muted">${esc(opts.hint)}</div>` : ''}
      <div class="actions"><button class="btn" data-r="">取消</button><button class="btn primary" data-r="ok">確定</button></div>`,
     { setup: (ov, close) => {
@@ -81,13 +96,22 @@
   /** 要求輸入主密碼（用於解鎖 / 敏感操作）。回傳 true = 驗證通過（解鎖流程會順便解鎖）。 */
   async function askPassword(title, opts) {
     for (;;) {
-      const pw = await askText(title, '主密碼', '', { type: 'password', hint: opts && opts.hint });
+      const pw = await askText(title, '主密碼', '', { type: 'password', hint: opts && opts.hint, autofill: !(opts && opts.verifyOnly) });   // 只有「解鎖」才讓瀏覽器填入存好的主密碼；驗證用的不填（不然點一下就進去了）
       if (pw == null) return false;
       try {
         if (opts && opts.verifyOnly) { if (await S.vault.verifyPassword(pw)) return true; toast('密碼錯誤'); }
         else { toast('解鎖中…', 8000); await S.vault.unlock(pw); toast('已解鎖'); afterUnlock(); setTimeout(offerQuick, 400); return true; }
       } catch (e) { if (e instanceof WrongPassword) toast('密碼錯誤'); else { toast(e.message || String(e)); return false; } }
     }
+  }
+  /** 敏感操作（隱藏筆記本…）的身分驗證：先用指紋 / Face ID，沒設定、取消或沒通過才補輸入主密碼。 */
+  async function strongAuth(title, hint) {
+    const st = quickStatus();
+    if (st.bio && await S.quick.platformAuthAvailable()) {
+      try { toast('請用指紋 / Face ID 驗證', 4000); await S.quick.unlockBio(S.vault.vaultId); return true; }
+      catch (e) { console.warn('bio verify', e); }                      // 指紋沒過 → 往下補主密碼
+    }
+    return askPassword(title, { verifyOnly: true, hint });
   }
   async function ensureUnlocked() { return S.vault.unlocked || askPassword('輸入主密碼解鎖'); }
 
@@ -96,11 +120,11 @@
    * 每進入一層就 pushState 一筆歷史；使用者按返回 → popstate → 關掉最上面一層。
    * 若是用畫面上的按鈕（取消、‹、完成…）關掉一層，就用 history.go(-n) 把多的歷史退掉，兩邊永遠對齊。
    * 首頁（筆記本清單）沒有任何層 → 不推歷史，按返回照常離開 App。 */
-  let hist = 0, histBusy = false;
-  const layerCount = () => S.modal + (S.selecting ? 1 : 0) + ((S.nbId || S.agenda) ? 1 : 0);
+  let hist = 0, histBusy = false, homeArmed = false, leaving = false;
+  const layerCount = () => S.modal + (S.selecting ? 1 : 0) + (S.nbSel ? 1 : 0) + ((S.nbId || S.agenda) ? 1 : 0);
   function syncHist() {
-    if (histBusy) return;                                   // 正在退歷史：等 popstate 之後再對齊
-    const n = layerCount();
+    if (histBusy || leaving) return;                        // 正在退歷史：等 popstate 之後再對齊
+    const n = layerCount() + 1;                             // +1 = 首頁底下永遠多墊一筆「守門」歷史：首頁按第一次返回只會彈出「再按一次」，不會直接關掉 App
     while (hist < n) history.pushState({ nv: ++hist }, '');
     if (hist > n) {
       const k = hist - n; hist = n; histBusy = true;
@@ -112,18 +136,23 @@
     const ovs = [...document.querySelectorAll('#sheet-root .overlay')], top = ovs[ovs.length - 1];
     if (top) { if (top.noBack) toast('請先勾選「已保存」並按完成'); else top.close(undefined); return; }
     if (S.selecting) return ACT.endSelect();
+    if (S.nbSel) return ACT.nbSelEnd();
     if (S.nbId || S.agenda) return ACT.back();
   }
   addEventListener('popstate', () => {
+    if (leaving) return;
     if (histBusy) { histBusy = false; syncHist(); return; }     // 這次是我們自己退的
     hist = Math.max(0, hist - 1);                               // 使用者按了返回：瀏覽器已經退了一筆
-    backOneLayer();
-    syncHist();                                                 // 那一層關不掉（例如救援碼）→ 補推回去
+    if (layerCount() > 0) { backOneLayer(); syncHist(); return; }   // 退回上一層（那一層關不掉，例如救援碼 → syncHist 會補推回去）
+    // 在首頁：守門那一筆被退掉了
+    if (homeArmed) { leaving = true; setTimeout(() => { leaving = false; syncHist(); }, 1500); history.back(); return; }   // 兩秒內第二次 → 真的離開
+    homeArmed = true; toast('再按一次返回鍵離開 NoteVault', 2000); setTimeout(() => { homeArmed = false; }, 2000);
+    syncHist();                                                 // 補推回守門
   });
 
   /* ───────── 鎖定 / 自動鎖定 ───────── */
   function lockNow(silent) {
-    S.vault.lock(); S.data = null; S.picked.clear(); S.selecting = false; S.agenda = false; S.agendaData = []; S.agendaLoaded = false;
+    S.vault.lock(); S.data = null; S.picked.clear(); S.selecting = false; S.agenda = false; S.agendaData = []; S.agendaLoaded = false; S.nbSel = false; S.nbPicked.clear();
     if (S.nbId) { S.nbId = null; }
     render(); if (!silent) toast('已鎖定');
     if (quickStatus().enrolled) showLockScreen();           // 有設定指紋 / PIN：直接跳出解鎖畫面
@@ -339,15 +368,22 @@
   function sideHtml() {
     const v = S.vault, q = S.nbQ.trim().toLowerCase();
     const list = v.notebooks().filter(n => !q || n.name.toLowerCase().includes(q));
-    const rows = list.map(n => `<div class="nb ${n.id === S.nbId ? 'open' : ''}" data-act="openNb" data-id="${esc(n.id)}" style="--c:${notebookColor(n)}">
-        <span class="nm">${esc(n.name)}</span>${n.id === S.nbId ? '<span class="tag">開啟中</span>' : (n.hidden ? '<span class="tag hid">已隱藏</span>' : '')}
-        <button class="more" data-act="nbMenu" data-id="${esc(n.id)}" aria-label="更多">⋯</button></div>`).join('');
-    return `<div class="pane-head"><input class="search" id="nbSearch" placeholder="搜尋筆記本名稱" value="${esc(S.nbQ)}">
-      <button class="btn small" data-act="addNb">＋ 新增</button></div>
+    const vis = new Set(v.notebooks().map(n => n.id)); for (const id of [...S.nbPicked]) if (!vis.has(id)) S.nbPicked.delete(id);     // 被刪 / 被隱藏 / 被同步掉的不留在選取裡
+    const sel = S.nbSel, nPick = S.nbPicked.size, allHidden = nPick > 0 && [...S.nbPicked].every(id => (v.notebooks().find(n => n.id === id) || {}).hidden);
+    const rows = list.map(n => `<div class="nb ${n.id === S.nbId && !sel ? 'open' : ''} ${sel && S.nbPicked.has(n.id) ? 'picked' : ''}" data-act="${sel ? 'nbPick' : 'openNb'}" data-id="${esc(n.id)}" style="--c:${notebookColor(n)}">
+        ${sel ? `<input type="checkbox" ${S.nbPicked.has(n.id) ? 'checked' : ''} tabindex="-1" aria-label="選取">` : ''}<span class="nm">${esc(n.name)}</span>${n.id === S.nbId && !sel ? '<span class="tag">開啟中</span>' : (n.hidden ? '<span class="tag hid">已隱藏</span>' : '')}
+        ${sel ? '' : `<button class="more" data-act="nbMenu" data-id="${esc(n.id)}" aria-label="更多">⋯</button>`}</div>`).join('');
+    const top = sel
+      ? `<div class="pane-head sel-bar"><b style="flex:1">已選 ${nPick} 本</b><button class="btn small" data-act="nbSelAll">全選</button>
+          <button class="btn small" data-act="nbSelHide" ${nPick ? '' : 'disabled'}>${allHidden ? '取消隱藏' : '隱藏'}</button>
+          <button class="btn small danger" data-act="nbSelDelete" ${nPick ? '' : 'disabled'}>刪除</button><button class="btn small" data-act="nbSelEnd">完成</button></div>`
+      : `<div class="pane-head"><input class="search" id="nbSearch" placeholder="搜尋筆記本名稱" value="${esc(S.nbQ)}">
+      <button class="btn small" data-act="addNb">＋ 新增</button></div>`;
+    return `${top}
       <div class="pane-head" style="padding-top:0"><button class="btn block sched-btn ${S.agenda ? 'on' : ''}" data-act="agenda">📅 行程表<span class="muted small">　依日期排列，不必選筆記本</span></button></div>
       ${v.showHidden ? '<div class="pane-head" style="padding-top:0"><button class="btn block reveal-btn" data-act="hideRevealed">👁 顯示隱藏中　點此收回</button></div>' : ''}
       <div class="scroll">${rows || `<div class="empty">${q ? '沒有符合的筆記本' : '還沒有筆記本，按右上「＋ 新增」'}</div>`}</div>
-      <div class="small muted" style="padding:8px 14px">${v.unlocked ? '🔓 已解鎖' + (S.cfg.autolock ? `（閒置 ${S.cfg.autolock} 分鐘自動鎖定）` : '') : '🔒 已鎖定：點筆記本輸入主密碼'}</div>`;
+      <div class="small muted" style="padding:8px 14px">${v.unlocked ? '🔓 已解鎖' + (S.cfg.autolock ? `（閒置 ${S.cfg.autolock} 分鐘自動鎖定）` : '') : '🔒 已鎖定：點筆記本輸入主密碼'}${sel ? '' : '　·　長按筆記本可多選'}</div>`;
   }
 
   function entriesShown() {
@@ -402,11 +438,11 @@
         <div class="tx"><div class="u">${esc(shortUrl(e.url))}</div>${e.memo ? `<div class="m">${esc(e.memo)}</div>` : ''}
         ${(e.user || e.pw) ? `<div class="a">${e.user ? '👤 ' + esc(e.user) : ''}${e.pw ? ' 🔑 ••••••' : ''}</div>` : ''}</div></div>`).join('');
     return `${headHtml(nb)}${tabsHtml()}
-      <div class="pane-head" style="padding-top:0"><input class="search" id="entrySearch" placeholder="搜尋網址 / 備註 / 帳號（${total} 筆）" value="${esc(S.q)}">
-        <button class="btn small" data-act="toggleSort" title="排序方向">${S.data.sort === 'desc' ? 'Z→A' : 'A→Z'}</button></div>
       ${S.selecting ? `<div class="pane-head" style="padding-top:0"><span class="muted small" style="flex:1">已選 ${S.picked.size} 筆</span>
         <button class="btn small danger" data-act="deletePicked" ${S.picked.size ? '' : 'disabled'}>刪除</button><button class="btn small" data-act="endSelect">完成</button></div>` : ''}
-      <div class="scroll">${rows || `<div class="empty">${q(S.q) ? '沒有符合的網址' : '這本還沒有網址，按右下角 ＋ 新增，或用右上 ⋯ →「批次貼上」'}</div>`}</div>
+      <div class="scroll">${rows || (q(S.q) ? '<div class="empty">沒有符合的網址</div>' : '')}</div>
+      <div class="pane-head search-foot"><input class="search" id="entrySearch" placeholder="搜尋網址 / 備註 / 帳號（${total} 筆）" value="${esc(S.q)}">
+        <button class="btn small" data-act="toggleSort" title="排序方向">${S.data.sort === 'desc' ? 'Z→A' : 'A→Z'}</button></div>
       ${S.selecting ? '' : '<button class="fab" data-act="addEntry" aria-label="新增網址">＋</button>'}`;
     function q(s) { return String(s).trim() !== ''; }
   }
@@ -566,6 +602,23 @@
       try { S.data = await S.vault.loadNotebook(S.nbId); } catch (e) { toast(e.message, 4000); S.nbId = null; S.data = null; }
       render(true);
     },
+    /* 筆記本多選（長按進入）：可一次隱藏 / 刪除 */
+    nbPick(el) { const id = el.dataset.id; if (S.nbPicked.has(id)) S.nbPicked.delete(id); else S.nbPicked.add(id); render(false); },
+    nbSelAll() { const q = S.nbQ.trim().toLowerCase(); for (const n of S.vault.notebooks()) if (!q || n.name.toLowerCase().includes(q)) S.nbPicked.add(n.id); render(false); },
+    nbSelEnd() { S.nbSel = false; S.nbPicked.clear(); render(false); },
+    async nbSelHide() {
+      const ids = [...S.nbPicked]; if (!ids.length) return;
+      const unhide = ids.every(id => (S.vault.notebooks().find(n => n.id === id) || {}).hidden);
+      await S.vault.setNotebooksHidden(ids, !unhide);
+      if (!unhide && S.nbId && ids.includes(S.nbId) && !S.vault.showHidden) { S.nbId = null; S.data = null; }
+      S.nbSel = false; S.nbPicked.clear(); render(true); touched();
+      toast(unhide ? `已取消隱藏 ${ids.length} 本` : `已隱藏 ${ids.length} 本（到「設定 → 隱藏筆記本」可以找回）`, 4000);
+    },
+    async nbSelDelete() {
+      const ids = [...S.nbPicked]; if (!ids.length) return;
+      await deleteNotebooks(ids);
+      if (!ids.some(id => S.vault.notebooks().some(n => n.id === id))) { S.nbSel = false; S.nbPicked.clear(); render(false); }   // 真的刪了才結束多選（取消的話留著）
+    },
     async nbMenu(el) {
       const id = el.dataset.id, nb = S.vault.notebooks().find(n => n.id === id), all = S.vault.notebooks(), i = all.findIndex(n => n.id === id);
       const r = await menuSheet(nb.name, [{ id: 'rename', label: '改名' }, { id: 'color', label: '變更顏色' },
@@ -675,10 +728,10 @@
       { sticky: true, setup: (ov, close) => ov.addEventListener('click', ev => {
         const b = ev.target.closest('[data-r]'); if (!b) return;
         const pw = ov.querySelector('#f_pw');
-        if (b.dataset.r === 'eye') pw.type = pw.type === 'password' ? 'text' : 'password';
+        if (b.dataset.r === 'eye') pw.classList.toggle('pw-mask');
         else if (b.dataset.r === 'gen') {
           const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*';
-          pw.value = Array.from(C.getRandom(18), x => chars[x % chars.length]).join(''); pw.type = 'text';
+          pw.value = Array.from(C.getRandom(18), x => chars[x % chars.length]).join(''); pw.classList.remove('pw-mask');
         }
         else if (b.dataset.r === 'ok') close({ url: ov.querySelector('#f_url').value.trim(), memo: ov.querySelector('#f_memo').value.trim(), user: ov.querySelector('#f_user').value.trim(), pw: pw.value });
         else close(null);
@@ -764,9 +817,9 @@
     for (;;) {
       const r = await sheet(`<h3>${register ? '註冊新帳號' : '登入帳號'}</h3>
         <div class="small muted">${register ? '建立新的雲端帳號（同一個 Supabase 專案）。若專案要求驗證信箱，註冊後要先去信箱點連結再回來登入。' : '輸入要新增的雲端帳號。這是雲端帳號密碼，<b>不是</b>主密碼。'}</div>
-        <label class="field"><span>電子郵件</span><input id="ac_mail" type="email" autocomplete="username" value="${esc(prefill)}"></label>
-        <label class="field"><span>雲端帳號密碼${register ? '（至少 6 個字元）' : ''}</span><input id="ac_pw" type="password" autocomplete="${register ? 'new-password' : 'current-password'}"></label>
-        ${register ? '<label class="field"><span>再輸入一次密碼</span><input id="ac_pw2" type="password" autocomplete="new-password"></label>' : ''}
+        <label class="field"><span>電子郵件</span><input id="ac_mail" data-autofill="1" type="email" autocomplete="username" value="${esc(prefill)}"></label>
+        <label class="field"><span>雲端帳號密碼${register ? '（至少 6 個字元）' : ''}</span><input id="ac_pw" data-autofill="1" type="password" autocomplete="${register ? 'new-password' : 'current-password'}"></label>
+        ${register ? '<label class="field"><span>再輸入一次密碼</span><input id="ac_pw2" data-autofill="1" type="password" autocomplete="new-password"></label>' : ''}
         <div class="row"><button class="link-btn" type="button" data-r="toggle">${register ? '← 已有帳號，改登入' : '沒有帳號？註冊'}</button></div>
         <div class="actions"><button class="btn" data-r="">取消</button><button class="btn primary" data-r="ok">${register ? '註冊並切換' : '登入並切換'}</button></div>`,
         { sticky: true, setup: (ov, close) => {
@@ -838,8 +891,8 @@
       ? `<div class="note-box">已登入：<b>${esc(S.user.email || '')}</b></div>${syncBoxHtml()}
          <div class="row"><button class="btn" data-r="syncNow">立即同步</button><button class="btn" data-r="signout">登出雲端</button><button class="btn" data-r="accounts">👤 切換帳號</button></div>`
       : `<div class="small muted">用 WealthMatrix / VaultMe 同一組 Supabase 帳號登入（這是雲端帳號密碼，<b>不是</b>主密碼）。雲端只存密文。</div>
-         <label class="field"><span>電子郵件</span><input id="cl_mail" type="email" autocomplete="username"></label>
-         <label class="field"><span>雲端帳號密碼</span><input id="cl_pw" type="password" autocomplete="current-password"></label>
+         <label class="field"><span>電子郵件</span><input id="cl_mail" data-autofill="1" type="email" autocomplete="username"></label>
+         <label class="field"><span>雲端帳號密碼</span><input id="cl_pw" data-autofill="1" type="password" autocomplete="current-password"></label>
          <div class="row"><button class="btn primary" data-r="signin">登入並同步</button><button class="btn" data-r="accounts">👤 切換 / 註冊帳號</button></div>`;
     const qs = quickStatus();
     const sec = v.isSetup ? `<h4>快速解鎖</h4>
@@ -874,7 +927,7 @@
   }
   /** 隱藏筆記本管理：列出所有筆記本（含被隱藏的），打勾 = 隱藏；連名稱都是要藏的東西，所以一律再輸入一次主密碼。 */
   async function hiddenSheet() {
-    if (!(await askPassword('隱藏筆記本：請再輸入一次主密碼', { verifyOnly: true, hint: '這裡會列出所有筆記本（包含被隱藏的）。' }))) return;
+    if (!(await strongAuth('隱藏筆記本：請輸入主密碼驗證', '指紋驗證沒通過。這裡會列出所有筆記本（包含被隱藏的），所以需要驗證。'))) return;
     const v = S.vault, all = v.notebooks({ includeHidden: true });
     await sheet(`<h3>隱藏筆記本</h3><div class="small muted">打勾的筆記本不會出現在清單與行程表（連名稱都看不到），其他裝置同步後也一樣。</div>
         <div class="menu">${all.map(n => `<label class="row" style="margin:6px 0"><input type="checkbox" data-id="${esc(n.id)}" ${n.hidden ? 'checked' : ''}> <span>${esc(n.name)}</span></label>`).join('') || '<div class="empty">還沒有筆記本</div>'}</div>
@@ -940,7 +993,30 @@
 
   function afterUnlock() { bumpActive(); needSyncAfterUnlock(); }
 
+  /* ───────── 鍵盤：彈出視窗要貼著「鍵盤上方」，確定 / 取消不會被蓋住 ───────── */
+  if (window.visualViewport) {
+    const vv = window.visualViewport, root = document.documentElement, upd = () => { root.style.setProperty('--vvh', vv.height + 'px'); root.style.setProperty('--vvt', vv.offsetTop + 'px'); };
+    vv.addEventListener('resize', upd); vv.addEventListener('scroll', upd); upd();
+  }
+
   /* ───────── 事件 ───────── */
+  /* 長按筆記本 = 進入多選（手指壓著不放約 0.5 秒；滑動捲動不會觸發；放開後那一下點擊會被吃掉，不會順便打開筆記本） */
+  let lp = null;
+  const lpCancel = () => { if (lp) { clearTimeout(lp.t); lp = null; } };
+  document.addEventListener('pointerdown', ev => {
+    lpCancel(); S.suppressClick = false;
+    const row = ev.target.closest('.side .nb'); if (!row || S.nbSel || ev.target.closest('.more') || (ev.pointerType === 'mouse' && ev.button !== 0)) return;
+    lp = { id: row.dataset.id, x: ev.clientX, y: ev.clientY, t: setTimeout(() => {
+      const id = lp && lp.id; lp = null; if (!id) return;
+      S.nbSel = true; S.nbPicked.clear(); S.nbPicked.add(id); S.suppressClick = true; setTimeout(() => { S.suppressClick = false; }, 900);
+      if (navigator.vibrate) { try { navigator.vibrate(25); } catch (e) { /* ignore */ } }
+      render(false);
+    }, 500) };
+  });
+  document.addEventListener('pointermove', ev => { if (lp && Math.hypot(ev.clientX - lp.x, ev.clientY - lp.y) > 10) lpCancel(); });
+  ['pointerup', 'pointercancel', 'scroll'].forEach(t => document.addEventListener(t, lpCancel, true));
+  document.addEventListener('contextmenu', ev => { if (ev.target.closest('.side .nb')) ev.preventDefault(); });
+  document.addEventListener('click', ev => { if (S.suppressClick) { S.suppressClick = false; ev.stopPropagation(); ev.preventDefault(); } }, true);
   document.addEventListener('click', ev => {
     const el = ev.target.closest('[data-act]'); if (!el || el.closest('.overlay')) return;
     ev.stopPropagation();
