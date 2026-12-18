@@ -50,5 +50,10 @@
 - 隱藏旗標是 `notebooks[i].hidden`，改動要更新 `nu`（沿用 `merge_index` 的 `nu` 較新者勝，**合併規則不用改**）。`notebooks(include_hidden=None)`：預設不回傳隱藏的；`vault.show_hidden`（`showHidden`）只在記憶體，`lock()` 會清掉。**所有畫面一律走 `notebooks()`**，別直接讀 `_index["notebooks"]`，否則會洩漏被隱藏的名稱。
 - 隱藏管理（桌面 `HiddenDialog` / PWA `hiddenSheet`）一律**強制再輸入主密碼**（`authenticate(force=True)`）。名稱本來就是明文存在 `vault.json`，隱藏只是畫面遮蔽——別對使用者說成「加密了名稱」。
 
+## v0.5.0 清單批次貼上 / 分組 / 評分（DEVDOC §10.13）
+- 清單項目的資料規則與批次貼上解析在 `notevault/itemtools.py` ↔ `docs/nvitems.js`，**必須行為一致**，共用手寫測資 `tests/fixtures/checklist_import_cases.json`；改規則兩邊一起改、兩邊測試都要過。
+- `group` / `rating` 是選填欄位，沒有就不寫（別寫 `null` / 空字串，會讓兩台比對內容時多出無謂的差異）。
+- 這份測資是仿格式寫的；**不要把使用者真實的片單 / 筆記內容放進 repo**（repo 公開）。
+
 ## DEVDOC 索引
 - 1 概觀（含密碼與救援設計）｜2 檔案結構｜3 環境與相依｜4 打包｜5 Icon｜6 使用者資料｜7 測試｜8 踩雷｜9 變更紀錄｜10 雲端同步與 PWA（10.8 行程表、10.9 行程獨立與隱藏筆記本）

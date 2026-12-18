@@ -94,6 +94,9 @@ button { cursor: pointer; }
 .item.done .t { color: var(--muted); text-decoration: line-through; }
 .item .x { background: none; border: 0; color: var(--muted); font-size: 16px; padding: 10px 12px; }
 .item .x:hover { color: #ff6b81; }
+.item .rt { flex: none; color: var(--amber, #ffbb00); font-size: 13px; padding: 10px 2px; cursor: pointer; }
+.item.done .rt { color: var(--muted); }
+.grp { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px 6px; color: var(--accent); font-weight: 700; cursor: pointer; user-select: none; }
 .list-foot { border-top: 1px solid var(--border); padding-bottom: calc(10px + var(--safe-b)); }
 /* 筆記框：開著時撐滿剩下的高度（不再只佔一小塊、下面一片空白）；網址清單只佔它需要的高度（最多 40%），沒有網址就整塊都給筆記 */
 .notes { padding: 0 12px 10px; flex: 1 1 auto; min-height: 150px; display: flex; }

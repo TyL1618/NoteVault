@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFormLa
                              QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QVBoxLayout,
                              QWidget)
 
-from notevault import browser, urltools
+from notevault import browser, itemtools, urltools
 from notevault import widgets
 from notevault.app_paths import resource_path
 from notevault.theme import Colors, Fonts
@@ -544,6 +544,54 @@ class BulkDialog(_Base):
 
     def items(self) -> list[tuple[str, str]]:
         return urltools.parse_bulk(self.text.toPlainText())
+
+
+class ChecklistImportDialog(_Base):
+    """把手機筆記 / 舊記事本整篇貼進清單：分組標題、行尾 ✓（已完成）、✓ 後面的評分都會自動解析。"""
+
+    def __init__(self, existing: list[dict], parent=None):
+        super().__init__(parent, 600)
+        self._existing = existing
+        self.setWindowTitle("批次貼上清單")
+        self.lay.addWidget(_title("批次貼上清單"))
+        self.lay.addWidget(_hint("整篇貼進來就好，一行一個項目。會自動辨識：\n"
+                                 "・***影集*** 這類標題 → 分組；=====  分隔線會略過\n"
+                                 "・行尾的 ✓ → 已完成；✓ 後面的數字 → 評分（例如：沙丘1　✓ 8.3）\n"
+                                 "・已經有的項目會略過，不會重複加入"))
+        self.text = QPlainTextEdit()
+        self.text.setMinimumHeight(260)
+        self.lay.addWidget(self.text)
+        self.count = _hint("")
+        self.lay.addWidget(self.count)
+        self.text.textChanged.connect(self._update)
+        row = QHBoxLayout()
+        row.addStretch()
+        cancel = _btn("取消", "ghost")
+        cancel.clicked.connect(self.reject)
+        self.ok = _btn("加入", "primary")
+        self.ok.clicked.connect(self.accept)
+        self.ok.setEnabled(False)
+        row.addWidget(cancel)
+        row.addWidget(self.ok)
+        self.lay.addLayout(row)
+        self.text.setFocus()
+
+    def parsed(self) -> list[dict]:
+        return itemtools.parse_import(self.text.toPlainText())
+
+    def _update(self):
+        parsed = self.parsed()
+        new, dup = itemtools.build_import(parsed, self._existing)
+        groups = {p["group"] for p in parsed if p["group"]}
+        done = sum(1 for p in new if p["done"])
+        msg = f"偵測到 {len(parsed)} 個項目"
+        if groups:
+            msg += f"、{len(groups)} 個分組"
+        msg += f"；將加入 {len(new)} 個（其中 {done} 個已完成）"
+        if dup:
+            msg += f"，{dup} 個已存在會略過"
+        self.count.setText(msg)
+        self.ok.setEnabled(bool(new))
 
 
 # ───────────────────────── 設定 ─────────────────────────

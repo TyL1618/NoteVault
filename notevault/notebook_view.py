@@ -139,6 +139,7 @@ class NotebookView(Panel):
 
         self.checklist = ChecklistPage()                 # pages 的第 2 頁（分頁順序是 網址 / 清單 / 筆記，頁碼是 0 / 2 / 1）
         self.checklist.changed.connect(self._on_checklist_changed)
+        self.checklist.message.connect(self.toast)
         self.pages.addWidget(self.checklist)
 
         self.preview.openClicked.connect(self._open_current)

@@ -3,7 +3,7 @@
   'use strict';
   const { Vault, notebookColor, PALETTE, VaultError, WrongPassword } = window.NVVault;
   const U = window.NVUrl, C = window.NVCrypto, NI = window.NVItems, NS = window.NVSched;
-  const APP_VERSION = '0.4.4';
+  const APP_VERSION = '0.5.0';
 
   /* ───────── Supabase（與 WealthMatrix / VaultMe / WorkPulse 同一個專案；公開金鑰，資料靠 RLS 保護） ───────── */
   const SB_URL = 'https://glbvqhfjqjsnboqkvgjg.supabase.co';
@@ -22,7 +22,7 @@
 
   const S = {
     vault: null, sync: null, sb: null, user: null, quick: null,
-    nbId: null, data: null, agenda: false, agendaData: [], agendaLoaded: false, nbSel: false, nbPicked: new Set(), tab: 'urls', itemTyping: false, q: '', selecting: false, picked: new Set(), notesOpen: false, nbQ: '',
+    nbId: null, data: null, agenda: false, agendaData: [], agendaLoaded: false, nbSel: false, nbPicked: new Set(), tab: 'urls', itemTyping: false, grpOff: new Set(), q: '', selecting: false, picked: new Set(), notesOpen: false, nbQ: '',
     syncState: 'off', syncText: '', modal: 0,
     cfg: Object.assign({ autolock: 5, agendaDays: 14 }, lsGet('notevault.cfg', {})),
     lastActive: Date.now(), hiddenAt: 0, deleteGraceUntil: 0,
@@ -413,15 +413,22 @@
   }
   /** 清單頁：購物 / 待辦（資料規則見 nvitems.js；項目存在 entries 裡，kind === 'item'）。 */
   function listHtml(nb) {
-    const items = NI.ordered(NI.itemsOf(S.data.entries)), [done, total] = NI.counts(items);
-    const rows = items.map(e => `<div class="item ${e.done ? 'done' : ''}">
+    const all = NI.itemsOf(S.data.entries), [done, total] = NI.counts(all), groups = NI.grouped(all);
+    const heads = groups.some(([g]) => g);                         // 有任何分組才顯示標題列；純單一清單的畫面跟以前一樣
+    const rowHtml = e => `<div class="item ${e.done ? 'done' : ''}">
         <input type="checkbox" data-act="toggleItem" data-id="${esc(e.id)}" ${e.done ? 'checked' : ''} aria-label="完成">
         <span class="t" data-act="editItem" data-id="${esc(e.id)}">${esc(e.text)}</span>
-        <button class="x" data-act="delItem" data-id="${esc(e.id)}" aria-label="刪除">✕</button></div>`).join('');
+        ${NI.ratingText(e.rating) ? `<span class="rt" data-act="editRating" data-id="${esc(e.id)}" title="點一下修改評分">★ ${NI.ratingText(e.rating)}</span>` : ''}
+        <button class="x" data-act="delItem" data-id="${esc(e.id)}" aria-label="刪除">✕</button></div>`;
+    const rows = groups.map(([g, its]) => {
+      const off = S.grpOff.has(g), [d, n] = NI.counts(its);
+      return (heads ? `<div class="grp" data-act="toggleGroup" data-g="${esc(g)}"><span>${off ? '▸' : '▾'}  ${esc(g || '未分組')}</span><span class="muted small">${d} / ${n}</span></div>` : '')
+        + (off ? '' : its.map(rowHtml).join(''));
+    }).join('');
     return `${headHtml(nb)}${tabsHtml()}
       <div class="pane-head" style="padding-top:0"><input class="search" id="itemInput" placeholder="新增項目，按 Enter（例如：牛奶）" maxlength="${NI.MAX_TEXT}" autocomplete="off" enterkeyhint="done">
-        <button class="btn small primary" data-act="addItem">＋ 新增</button></div>
-      <div class="scroll">${rows || '<div class="empty">這本筆記本的清單還是空的<br>在上面輸入項目、按 Enter 加入；<br>點圈圈打勾表示完成，可當購物清單或待辦清單</div>'}</div>
+        <button class="btn small primary" data-act="addItem">＋ 新增</button><button class="btn small" data-act="bulkItems">批次貼上</button></div>
+      <div class="scroll">${rows || '<div class="empty">這本筆記本的清單還是空的<br>在上面輸入項目、按 Enter 加入；<br>點圈圈打勾表示完成，可當購物清單或待辦清單<br>舊筆記可以按「批次貼上」整篇貼進來</div>'}</div>
       ${total ? `<div class="pane-head list-foot"><span class="muted small" style="flex:1">已完成 ${done} / ${total}${done === total ? ' 🎉' : ''}</span>
         <button class="btn small" data-act="uncheckAll" ${done ? '' : 'disabled'}>全部取消勾選</button><button class="btn small danger" data-act="clearDone" ${done ? '' : 'disabled'}>清除已完成</button></div>` : ''}`;
   }
@@ -598,7 +605,7 @@
     },
     async openNb(el) {
       if (!(await ensureUnlocked())) return;
-      S.nbId = el.dataset.id; S.agenda = false; S.q = ''; S.picked.clear(); S.selecting = false; S.tab = 'urls'; S.itemTyping = false;
+      S.nbId = el.dataset.id; S.agenda = false; S.q = ''; S.picked.clear(); S.selecting = false; S.tab = 'urls'; S.itemTyping = false; S.grpOff.clear();
       try { S.data = await S.vault.loadNotebook(S.nbId); } catch (e) { toast(e.message, 4000); S.nbId = null; S.data = null; }
       render(true);
     },
@@ -654,6 +661,16 @@
       S.data.entries.push(it); await saveCurrent(); render(false);
       const n = $('#itemInput'); if (n) n.focus();
     },
+    toggleGroup(el) { const g = el.dataset.g || ''; if (S.grpOff.has(g)) S.grpOff.delete(g); else S.grpOff.add(g); render(false); },
+    async editRating(el) {
+      const e = findItem(el.dataset.id); if (!e) return;
+      const t = await askText('評分', '評分（0～10，留空 = 清除）', NI.ratingText(e.rating)); if (t == null) return;
+      let r; try { r = NI.parseRating(t); } catch (err) { toast(err.message); return; }
+      if (r === (e.rating == null ? null : e.rating)) return;
+      if (r == null) delete e.rating; else e.rating = r;
+      await saveCurrent(); render(false);
+    },
+    async bulkItems() { S.tab = 'list'; await bulkItemsPaste(); },
     async toggleItem(el) { const e = findItem(el.dataset.id); if (!e) return; e.done = !e.done; await saveCurrent(); render(false); },
     async editItem(el) {
       const e = findItem(el.dataset.id); if (!e) return;
@@ -703,9 +720,9 @@
       await saveCurrent(); render(false);
     },
     async mainMenu() {
-      const r = await menuSheet('筆記本選單', [{ id: 'bulk', label: '批次貼上網址' }, { id: 'select', label: '多選（可一次刪除）' },
+      const r = await menuSheet('筆記本選單', [{ id: 'bulk', label: '批次貼上網址' }, { id: 'bulkItems', label: '批次貼上清單（含分組、✓、評分）' }, { id: 'select', label: '多選（可一次刪除）' },
         { id: 'lock', label: '鎖定' }]);
-      if (r === 'bulk') { S.tab = 'urls'; await bulkPaste(); } else if (r === 'select') { S.tab = 'urls'; S.selecting = true; render(false); } else if (r === 'lock') lockNow(false);
+      if (r === 'bulk') { S.tab = 'urls'; await bulkPaste(); } else if (r === 'bulkItems') { S.tab = 'list'; await bulkItemsPaste(); } else if (r === 'select') { S.tab = 'urls'; S.selecting = true; render(false); } else if (r === 'lock') lockNow(false);
     },
   };
 
@@ -741,6 +758,27 @@
     Object.assign(cur, r);
     if (isNew) S.data.entries.push(cur);
     await saveCurrent(); render(false);
+  }
+
+  /** 批次貼上清單：整篇手機筆記貼進來；分組標題、行尾 ✓（已完成）、✓ 後面的評分自動解析（規則見 nvitems.js / 桌面版 itemtools.py）。 */
+  async function bulkItemsPaste() {
+    const info = txt => {
+      const parsed = NI.parseImport(txt); if (!parsed.length) return '貼上後會在這裡顯示偵測結果';
+      const { items, dup } = NI.buildImport(parsed, NI.itemsOf(S.data.entries), 0, () => ''), gs = new Set(parsed.map(p => p.group).filter(Boolean));
+      return `偵測到 ${parsed.length} 個項目${gs.size ? '、' + gs.size + ' 個分組' : ''}；將加入 ${items.length} 個（其中 ${items.filter(i => i.done).length} 個已完成）${dup ? '，' + dup + ' 個已存在會略過' : ''}`;
+    };
+    const t = await sheet(`<h3>批次貼上清單</h3><div class="small muted">整篇貼進來就好，一行一個項目。<br>・<b>***影集***</b> 這類標題 → 分組；=====  分隔線會略過<br>・行尾的 ✓ → 已完成；✓ 後面的數字 → 評分<br>・已經有的項目會略過</div>
+      <label class="field"><textarea id="bulk" rows="9" placeholder="***影集***&#10;洛基 (Loki) ✓&#10;***未看電影***&#10;沙丘1　✓ 8.3"></textarea></label>
+      <div class="small" id="bulkInfo" style="min-height:18px;color:var(--muted)">貼上後會在這裡顯示偵測結果</div>
+      <div class="actions"><button class="btn" data-r="">取消</button><button class="btn primary" data-r="ok">加入</button></div>`,
+    { sticky: true, setup: (ov, close) => {
+      const box = ov.querySelector('#bulk'); box.addEventListener('input', () => { ov.querySelector('#bulkInfo').textContent = info(box.value); });
+      ov.addEventListener('click', ev => { const b = ev.target.closest('[data-r]'); if (b) close(b.dataset.r === 'ok' ? box.value : null); });
+    } });
+    if (!t) return;
+    const { items, dup } = NI.buildImport(NI.parseImport(t), NI.itemsOf(S.data.entries), Date.now() / 1000, newId);
+    if (items.length) { S.data.entries.push(...items); await saveCurrent(); render(false); }
+    toast(items.length ? `已加入 ${items.length} 個項目${dup ? `（略過 ${dup} 個重複）` : ''}` : (dup ? `全部 ${dup} 個都已經存在` : '沒有可加入的項目'), 4000);
   }
 
   async function bulkPaste() {

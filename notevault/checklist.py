@@ -1,46 +1,23 @@
-"""清單頁：把筆記本當成購物清單 / 待辦清單用（新增項目、勾選完成、改字、刪除、清掉已完成）。
+"""清單頁：把筆記本當成購物清單 / 待辦清單 / 片單用（新增項目、勾選完成、改字、刪除、清掉已完成、批次貼上、分組、評分）。
 
-資料放在筆記本內容的 data["entries"] 裡，用 kind == "item" 跟網址區分：
-    {"id", "kind": "item", "text", "done", "added", "url": ""}
-這樣雲端同步的逐筆合併 / 刪除墓碑都不用另外處理（見 cloudmerge.py），舊版程式讀到也只是多出幾筆空白網址、不會弄丟資料。
-`url: ""` 是給舊版看的：舊版會把它當成一筆空網址顯示，而不是因為缺欄位而出錯。
+資料規則與批次貼上的解析在 itemtools.py（純函式，JS 版 docs/nvitems.js 行為一致）；
+項目放在筆記本內容的 data["entries"] 裡，用 kind == "item" 跟網址區分，這樣雲端同步的逐筆合併 / 刪除墓碑不用另外處理
+（見 cloudmerge.py），舊版程式讀到也只是多出幾筆空白網址、不會弄丟資料。
 """
 from __future__ import annotations
-
-import time
-import uuid
 
 from PyQt6.QtCore import QSize, QTimer, Qt, pyqtSignal
 from PyQt6.QtWidgets import (QCheckBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                              QMenu, QVBoxLayout, QWidget)
 
-from notevault.dialogs import confirm
+from notevault.dialogs import ChecklistImportDialog, confirm
+from notevault.itemtools import (ITEM_KIND, MAX_GROUP, MAX_TEXT, build_import, counts, group_of, grouped, is_item,  # noqa: F401
+                                 new_item, ordered, parse_rating, rating_text)
 from notevault.theme import Colors
 from notevault.widgets import make_btn
 
-ITEM_KIND = "item"
-MAX_TEXT = 500
 ROW_H = 40
-
-
-# ───────── 資料（不依賴 Qt，測試直接用）─────────
-def is_item(e: dict) -> bool:
-    return e.get("kind") == ITEM_KIND
-
-
-def new_item(text: str) -> dict:
-    return {"id": uuid.uuid4().hex[:10], "kind": ITEM_KIND, "text": text.strip()[:MAX_TEXT], "done": False,
-            "added": time.time(), "url": ""}
-
-
-def ordered(items: list[dict]) -> list[dict]:
-    """沒完成的在上面（先加的在前），完成的沉到下面。"""
-    return sorted(items, key=lambda e: (bool(e.get("done")), e.get("added") or 0, e.get("id", "")))
-
-
-def counts(items: list[dict]) -> tuple[int, int]:
-    """(已完成, 全部)"""
-    return sum(1 for e in items if e.get("done")), len(items)
+HEAD_H = 34
 
 
 # ───────── 介面 ─────────
@@ -80,6 +57,11 @@ class ItemRow(QWidget):
         self.label.setStyleSheet(f"color:{Colors.TEXT_MUTED if done else Colors.TEXT_PRIMARY}; background:transparent;")
         self.label.doubleClicked.connect(lambda: self.editRequested.emit(self.item_id))
         lay.addWidget(self.label, 1)
+        self.rating_lab = QLabel(f"★ {rating_text(item.get('rating'))}" if rating_text(item.get("rating")) else "")
+        self.rating_lab.setToolTip("評分（右鍵 → 評分… 可修改）")
+        self.rating_lab.setStyleSheet(f"color:{Colors.AMBER if not done else Colors.TEXT_MUTED}; background:transparent;")
+        self.rating_lab.setVisible(bool(self.rating_lab.text()))
+        lay.addWidget(self.rating_lab)
         self.del_btn = make_btn("×", "ghost", "刪除這個項目")
         self.del_btn.setFixedSize(30, 30)
         self.del_btn.setStyleSheet("padding: 0; font-size: 18px;")
@@ -87,12 +69,36 @@ class ItemRow(QWidget):
         lay.addWidget(self.del_btn)
 
 
+class GroupHeader(QWidget):
+    """分組標題列：點一下摺疊 / 展開。"""
+    clicked = pyqtSignal(str)
+
+    def __init__(self, name: str, done: int, total: int, collapsed: bool, parent=None):
+        super().__init__(parent)
+        self.name = name
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(8, 6, 8, 0)
+        self.label = QLabel(f"{'▸' if collapsed else '▾'}  {name or '未分組'}")
+        self.label.setStyleSheet(f"color:{Colors.ACCENT}; font-weight:bold; background:transparent;")
+        lay.addWidget(self.label, 1)
+        self.count = QLabel(f"{done} / {total}")
+        self.count.setStyleSheet(f"color:{Colors.TEXT_MUTED}; font-size:12px; background:transparent;")
+        lay.addWidget(self.count)
+        self.setToolTip("點一下摺疊 / 展開這一組")
+
+    def mousePressEvent(self, e):
+        self.clicked.emit(self.name)
+
+
 class ChecklistPage(QWidget):
     changed = pyqtSignal()          # 資料有改（外面收到就排程存檔）
+    message = pyqtSignal(str)       # 要顯示給使用者的短訊息（批次貼上的結果），外面接 toast
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.data: dict | None = None
+        self._collapsed: set[str] = set()
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(8)
@@ -107,6 +113,9 @@ class ChecklistPage(QWidget):
         self.add_btn = make_btn("＋ 新增", "primary")
         self.add_btn.clicked.connect(self._add_from_input)
         top.addWidget(self.add_btn)
+        self.bulk_btn = make_btn("批次貼上", "ghost", "把手機筆記 / 舊記事本整篇貼進來，一次加入很多項目（支援分組、✓ 已完成、評分）")
+        self.bulk_btn.clicked.connect(self._bulk_add)
+        top.addWidget(self.bulk_btn)
         lay.addLayout(top)
 
         self.list = QListWidget()
@@ -138,6 +147,7 @@ class ChecklistPage(QWidget):
     # ── 資料 ──
     def set_data(self, data: dict | None):
         self.data = data
+        self._collapsed.clear()
         self.input.clear()
         self.refresh()
 
@@ -163,6 +173,36 @@ class ChecklistPage(QWidget):
         if e is not None and bool(e.get("done")) != done:
             e["done"] = done
             self._changed()
+
+    def import_parsed(self, parsed: list[dict]) -> tuple[int, int]:
+        """加入批次貼上解析出來的項目（已存在的略過）。回傳 (加入幾筆, 略過幾筆重複)。"""
+        if self.data is None:
+            return 0, 0
+        new, dup = build_import(parsed, self.items())
+        if new:
+            self.data["entries"].extend(new)
+            self._changed()
+        return len(new), dup
+
+    def set_rating(self, item_id: str, rating: float | None):
+        e = self._find(item_id)
+        if e is None or e.get("rating") == rating:
+            return
+        if rating is None:
+            e.pop("rating", None)
+        else:
+            e["rating"] = rating
+        self._changed()
+
+    def set_group(self, item_id: str, group: str):
+        e, group = self._find(item_id), group.strip()[:MAX_GROUP]
+        if e is None or group_of(e) == group:
+            return
+        if group:
+            e["group"] = group
+        else:
+            e.pop("group", None)
+        self._changed()
 
     def set_text(self, item_id: str, text: str):
         e, text = self._find(item_id), text.strip()[:MAX_TEXT]
@@ -197,23 +237,40 @@ class ChecklistPage(QWidget):
 
     # ── 畫面 ──
     def refresh(self):
-        items = ordered(self.items())
+        items = self.items()
+        groups = grouped(items)
+        headers = any(g for g, _ in groups)             # 有任何分組才顯示標題列；純單一清單的畫面跟以前完全一樣
         self.list.clear()
-        for it in items:
-            row = ItemRow(it)
-            row.toggled.connect(lambda i, on: QTimer.singleShot(0, lambda: self.set_done(i, on)))
-            row.editRequested.connect(lambda i: QTimer.singleShot(0, lambda: self._edit(i)))
-            row.deleteRequested.connect(lambda i: QTimer.singleShot(0, lambda: self.delete(i)))
-            li = QListWidgetItem(self.list)
-            li.setSizeHint(QSize(0, ROW_H))
-            li.setData(Qt.ItemDataRole.UserRole, it["id"])
-            self.list.setItemWidget(li, row)
+        for g, its in groups:
+            if headers:
+                done_g, total_g = counts(its)
+                hdr = GroupHeader(g, done_g, total_g, g in self._collapsed)
+                hdr.clicked.connect(lambda name: QTimer.singleShot(0, lambda: self._toggle_group(name)))
+                li = QListWidgetItem(self.list)
+                li.setSizeHint(QSize(0, HEAD_H))
+                li.setFlags(Qt.ItemFlag.NoItemFlags)
+                self.list.setItemWidget(li, hdr)
+                if g in self._collapsed:
+                    continue
+            for it in its:
+                row = ItemRow(it)
+                row.toggled.connect(lambda i, on: QTimer.singleShot(0, lambda: self.set_done(i, on)))
+                row.editRequested.connect(lambda i: QTimer.singleShot(0, lambda: self._edit(i)))
+                row.deleteRequested.connect(lambda i: QTimer.singleShot(0, lambda: self.delete(i)))
+                li = QListWidgetItem(self.list)
+                li.setSizeHint(QSize(0, ROW_H))
+                li.setData(Qt.ItemDataRole.UserRole, it["id"])
+                self.list.setItemWidget(li, row)
         done, total = counts(items)
         self.list.setVisible(bool(items))
         self.empty_lab.setVisible(not items and self.data is not None)
         self.count_lab.setText(f"已完成 {done} / {total}" + ("　🎉 全部完成" if total and done == total else "") if total else "")
         self.uncheck_btn.setEnabled(done > 0)
         self.clear_btn.setEnabled(done > 0)
+
+    def _toggle_group(self, name: str):
+        self._collapsed.symmetric_difference_update({name})
+        self.refresh()
 
     def summary(self) -> str:
         """分頁按鈕上的短字：還剩幾項沒完成。"""
@@ -234,6 +291,40 @@ class ChecklistPage(QWidget):
         if ok:
             self.set_text(item_id, text)
 
+    def _ask_rating(self, item_id: str):
+        e = self._find(item_id)
+        if e is None:
+            return
+        while True:
+            text, ok = QInputDialog.getText(self, "評分", "評分（0～10，留空 = 清除）：", text=rating_text(e.get("rating")))
+            if not ok:
+                return
+            try:
+                self.set_rating(item_id, parse_rating(text))
+                return
+            except ValueError:
+                self.message.emit("評分要是 0 到 10 的數字，例如 8.5")
+
+    def _ask_group(self, item_id: str):
+        e = self._find(item_id)
+        if e is None:
+            return
+        names = [g for g, _ in grouped(self.items()) if g]
+        cur = group_of(e)
+        text, ok = QInputDialog.getItem(self, "移到分組", "分組名稱（可直接輸入新的；留空 = 未分組）：", names,
+                                        names.index(cur) if cur in names else 0, True)
+        if ok:
+            self.set_group(item_id, text)
+
+    def _bulk_add(self):
+        if self.data is None:
+            return
+        dlg = ChecklistImportDialog(self.items(), self)
+        if dlg.exec() != dlg.DialogCode.Accepted:
+            return
+        added, dup = self.import_parsed(dlg.parsed())
+        self.message.emit(f"已加入 {added} 個項目" + (f"（略過 {dup} 個重複）" if dup else ""))
+
     def _ask_clear_done(self):
         done = sum(1 for e in self.items() if e.get("done"))
         if done and confirm(self, "清除已完成", f"確定要刪除已完成的 {done} 個項目嗎？", "刪除", danger=True):
@@ -250,5 +341,7 @@ class ChecklistPage(QWidget):
         m = QMenu(self)
         m.addAction("標示為未完成" if e.get("done") else "標示為完成", lambda: self.set_done(item_id, not e.get("done")))
         m.addAction("修改…", lambda: self._edit(item_id))
+        m.addAction("評分…", lambda: self._ask_rating(item_id))
+        m.addAction("移到分組…", lambda: self._ask_group(item_id))
         m.addAction("刪除", lambda: self.delete(item_id))
         m.exec(self.list.viewport().mapToGlobal(pos))

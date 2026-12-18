@@ -35,3 +35,47 @@ test('清單項目兩邊同時改 → 留較新的、不產生衝突副本（網
   assert.deepEqual(out.entries.map(e => [e.id, e.text]), [['i1', '牛奶 2 瓶']]);
   assert.deepEqual(M.mergeNotebook(b, a, 4000), out);
 });
+
+/* ───────── v0.5.0：批次貼上 / 分組 / 評分（與桌面版 tests/test_itemtools.py 共用測資） ───────── */
+const fs = require('node:fs'), path = require('node:path');
+const CASES = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'fixtures', 'checklist_import_cases.json'), 'utf8'));
+
+for (const c of CASES.parse) test(`parseImport：${c.name}`, () => assert.deepEqual(I.parseImport(c.input), c.expect));
+for (const [text, key] of CASES.keys) test(`dedupeKey：${JSON.stringify(text)}`, () => assert.equal(I.dedupeKey(text), key));
+for (const c of CASES.dedupe) test(`buildImport：${c.name}`, () => {
+  let n = 0; const idFn = () => 'id' + (n++);
+  const existing = c.existing.map((t, i) => I.newItem(t, 'e' + i, 1));
+  const { items, dup } = I.buildImport(I.parseImport(c.input), existing, 1000, idFn);
+  assert.deepEqual(items.map(i => i.text), c.expect_added); assert.equal(dup, c.expect_dup);
+  assert.deepEqual(I.ordered(items), items);                                  // added 依貼上順序遞增
+});
+
+test('newItem 選填欄位：group / rating 有才寫；舊用法不變', () => {
+  assert.deepEqual(I.newItem('牛奶', 'a', 1), { id: 'a', kind: 'item', text: '牛奶', done: false, added: 1, url: '' });
+  assert.deepEqual(I.newItem('沙丘', 'b', 2, { group: ' 電影 ', rating: 8.3, done: true }),
+    { id: 'b', kind: 'item', text: '沙丘', done: true, added: 2, url: '', group: '電影', rating: 8.3 });
+});
+
+test('grouped：未分組最前、其餘依最早加入、組內完成的沉底', () => {
+  const mk = (id, group, added, done) => ({ id, group, added, done: !!done });
+  const out = I.grouped([mk('b1', 'B', 5), mk('a1', 'A', 3, true), mk('a2', 'A', 9), mk('n1', '', 20), mk('b0', 'B', 1)]);
+  assert.deepEqual(out.map(x => x[0]), ['', 'B', 'A']);
+  assert.deepEqual(out[2][1].map(e => e.id), ['a2', 'a1']);
+});
+
+test('評分：顯示字與輸入檢查', () => {
+  assert.equal(I.ratingText(8.3), '8.3'); assert.equal(I.ratingText(9), '9.0'); assert.equal(I.ratingText(null), ''); assert.equal(I.ratingText('x'), '');
+  assert.equal(I.parseRating(''), null); assert.equal(I.parseRating(' 8.5 '), 8.5);
+  for (const bad of ['11', '-1', 'abc']) assert.throws(() => I.parseRating(bad));
+});
+
+test('含分組 / 評分的項目兩邊同時改 → 留較新的、不產生衝突副本', () => {
+  const mk = (extra) => Object.assign({ version: 1, entries: [], notes: '', sort: 'asc' }, extra);
+  const base = M.stampNotebook(null, mk({ entries: [I.newItem('沙丘', 'i1', 1, { group: '電影' })] }), 1000);
+  const a = JSON.parse(JSON.stringify(base)), b = JSON.parse(JSON.stringify(base));
+  a.entries[0].rating = 8.9; M.stampNotebook(base, a, 2000);
+  b.entries[0].done = true; M.stampNotebook(base, b, 3000);
+  const out = M.mergeNotebook(a, b, 4000);
+  assert.equal(out.entries.length, 1); assert.equal(out.entries[0].done, true); assert.equal(out.entries[0].group, '電影');
+  assert.deepEqual(M.mergeNotebook(b, a, 4000), out);
+});

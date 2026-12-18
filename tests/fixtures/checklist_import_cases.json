@@ -1,0 +1,91 @@
+{
+  "_說明": "批次貼上解析的共用測資（桌面版 tests/test_itemtools.py 與 PWA tests/js/items.test.js 都讀這份）。手寫的期望值；規則改了兩邊一起改。",
+  "parse": [
+    {
+      "name": "手機筆記片單格式：標題、分隔線、行尾 ✓ 與評分",
+      "input": "***影集***\n洛基 (Loki) ✓\n零日風暴\n怪醫豪斯 (house) \n===========================\n***未看電影***\n超人\n沙丘1                           ✓ 8.3\n會計師                         ✓  8.5\n會計師2 \n蝙蝠俠：開戰時刻    ✓   8.9\n飢餓遊戲1                 ✓   8.0\n決勝21點\n刺激1995                    ✓  9.1\n",
+      "expect": [
+        {"text": "洛基 (Loki)", "group": "影集", "done": true, "rating": null},
+        {"text": "零日風暴", "group": "影集", "done": false, "rating": null},
+        {"text": "怪醫豪斯 (house)", "group": "影集", "done": false, "rating": null},
+        {"text": "超人", "group": "未看電影", "done": false, "rating": null},
+        {"text": "沙丘1", "group": "未看電影", "done": true, "rating": 8.3},
+        {"text": "會計師", "group": "未看電影", "done": true, "rating": 8.5},
+        {"text": "會計師2", "group": "未看電影", "done": false, "rating": null},
+        {"text": "蝙蝠俠：開戰時刻", "group": "未看電影", "done": true, "rating": 8.9},
+        {"text": "飢餓遊戲1", "group": "未看電影", "done": true, "rating": 8.0},
+        {"text": "決勝21點", "group": "未看電影", "done": false, "rating": null},
+        {"text": "刺激1995", "group": "未看電影", "done": true, "rating": 9.1}
+      ]
+    },
+    {
+      "name": "沒有標題 = 未分組；空行、分隔線、全形空白與 Tab 都處理",
+      "input": "\n牛奶\n\u3000雞蛋\u3000\n-----\n\t麵包\t\n",
+      "expect": [
+        {"text": "牛奶", "group": "", "done": false, "rating": null},
+        {"text": "雞蛋", "group": "", "done": false, "rating": null},
+        {"text": "麵包", "group": "", "done": false, "rating": null}
+      ]
+    },
+    {
+      "name": "項目符號、編號、核取方塊",
+      "input": "- 牛奶\n• 雞蛋\n1. 麵包\n2、 起司\n[x] 優格\n- [ ] 蘋果\n☑ 香蕉\n☐ 橘子\n✅ 西瓜\n",
+      "expect": [
+        {"text": "牛奶", "group": "", "done": false, "rating": null},
+        {"text": "雞蛋", "group": "", "done": false, "rating": null},
+        {"text": "麵包", "group": "", "done": false, "rating": null},
+        {"text": "起司", "group": "", "done": false, "rating": null},
+        {"text": "優格", "group": "", "done": true, "rating": null},
+        {"text": "蘋果", "group": "", "done": false, "rating": null},
+        {"text": "香蕉", "group": "", "done": true, "rating": null},
+        {"text": "橘子", "group": "", "done": false, "rating": null},
+        {"text": "西瓜", "group": "", "done": true, "rating": null}
+      ]
+    },
+    {
+      "name": "各種標題寫法；同名標題之後仍歸同一組",
+      "input": "=== 水果 ===\n蘋果\n# 飲料\n可樂\n＊＊＊水果＊＊＊\n香蕉\n",
+      "expect": [
+        {"text": "蘋果", "group": "水果", "done": false, "rating": null},
+        {"text": "可樂", "group": "飲料", "done": false, "rating": null},
+        {"text": "香蕉", "group": "水果", "done": false, "rating": null}
+      ]
+    },
+    {
+      "name": "沒有打勾的數字不是評分；評分只認 0～10；數字開頭的名稱不被當成編號",
+      "input": "沙丘 2\n魔戒3 8.9\n奇怪 ✓ 11\n21點\n2.5 小時紀錄片\n十誡 ✓ 10\n",
+      "expect": [
+        {"text": "沙丘 2", "group": "", "done": false, "rating": null},
+        {"text": "魔戒3 8.9", "group": "", "done": false, "rating": null},
+        {"text": "奇怪 ✓ 11", "group": "", "done": false, "rating": null},
+        {"text": "21點", "group": "", "done": false, "rating": null},
+        {"text": "2.5 小時紀錄片", "group": "", "done": false, "rating": null},
+        {"text": "十誡", "group": "", "done": true, "rating": 10.0}
+      ]
+    },
+    {
+      "name": "空輸入、只有標題",
+      "input": "***影集***\n=====\n\n",
+      "expect": []
+    }
+  ],
+  "keys": [
+    ["怪醫豪斯 - House", "怪醫豪斯"],
+    ["怪醫豪斯 (house)", "怪醫豪斯"],
+    ["  怪醫豪斯  ", "怪醫豪斯"],
+    ["The Office", "theoffice"],
+    ["我們的辦公室 - The Office", "我們的辦公室"],
+    ["沙丘 (2021)", "沙丘(2021)"],
+    ["沙丘1", "沙丘1"],
+    ["(abc)", "(abc)"]
+  ],
+  "dedupe": [
+    {
+      "name": "已存在的略過（中英文寫法不同也算同一個）；貼上內容自己重複也略過；順序照貼上",
+      "existing": ["怪醫豪斯 - House", "洛基 - Loki"],
+      "input": "***影集***\n洛基 (Loki) ✓\n怪醫豪斯 (house)\n閃電俠 (The Flash)\n閃電俠\n李奧納多\n",
+      "expect_added": ["閃電俠 (The Flash)", "李奧納多"],
+      "expect_dup": 3
+    }
+  ]
+}

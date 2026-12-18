@@ -165,3 +165,60 @@ def test_merge_does_not_make_conflict_copies_for_items():
     out = cm.merge_notebook(a, b, 4000)
     assert [(e["id"], e["text"]) for e in out["entries"]] == [("i1", "牛奶 2 瓶")]
     assert cm.merge_notebook(b, a, 4000) == out
+
+
+# ───────── v0.5.0：批次貼上、分組、評分 ─────────
+PASTE = "***影集***\n洛基 (Loki) ✓\n零日風暴\n===\n***未看電影***\n沙丘1   ✓ 8.3\n超人\n"
+
+
+def test_import_parsed_adds_groups_rating_and_skips_duplicates(qapp):
+    from notevault.itemtools import parse_import
+    page, data = _page(qapp)
+    page.add_text("洛基 - Loki")                                         # 已經手打過的
+    changes = []
+    page.changed.connect(lambda: changes.append(1))
+    assert page.import_parsed(parse_import(PASTE)) == (3, 1) and len(changes) == 1
+    by_text = {e["text"]: e for e in page.items()}
+    assert by_text["沙丘1"]["group"] == "未看電影" and by_text["沙丘1"]["rating"] == 8.3 and by_text["沙丘1"]["done"]
+    assert "rating" not in by_text["超人"] and by_text["洛基 - Loki"].get("group", "") == ""
+    assert page.import_parsed(parse_import(PASTE)) == (0, 4) and len(changes) == 1     # 再貼一次：全部略過、不通知
+    page.set_data(None)
+    assert page.import_parsed(parse_import(PASTE)) == (0, 0)
+
+
+def test_grouped_view_headers_collapse_and_flat_view_unchanged(qapp):
+    from notevault.itemtools import parse_import
+    page, _ = _page(qapp)
+    page.add_text("牛奶")
+    assert page.list.count() == 1                                        # 沒有分組：沒有標題列（跟以前一樣）
+    page.import_parsed(parse_import(PASTE))
+    heads = [page.list.itemWidget(page.list.item(i)) for i in range(page.list.count())]
+    names = [h.label.text() for h in heads if isinstance(h, C.GroupHeader)]
+    assert [n.split()[-1] for n in names] == ["未分組", "影集", "未看電影"]    # 未分組最前，其餘依貼上順序
+    n_all = page.list.count()
+    page._toggle_group("影集")
+    assert page.list.count() == n_all - 2                                # 影集 2 筆收起來
+    page.set_data(page.data)
+    assert page.list.count() == n_all                                    # 換筆記本 / 重載會全部展開
+
+
+def test_rating_and_group_edit(qapp):
+    page, _ = _page(qapp)
+    it = page.add_text("沙丘")
+    page.set_rating(it["id"], 9.0)
+    assert it["rating"] == 9.0 and page.list.itemWidget(page.list.item(0)).rating_lab.text() == "★ 9.0"
+    page.set_rating(it["id"], None)
+    assert "rating" not in it
+    page.set_group(it["id"], "  電影 ")
+    assert it["group"] == "電影"
+    page.set_group(it["id"], "")
+    assert "group" not in it
+
+
+def test_import_dialog_preview_counts(qapp):
+    from notevault.dialogs import ChecklistImportDialog
+    dlg = ChecklistImportDialog([C.new_item("洛基 - Loki")])
+    assert not dlg.ok.isEnabled()
+    dlg.text.setPlainText(PASTE)
+    assert dlg.ok.isEnabled() and "偵測到 4 個項目、2 個分組" in dlg.count.text() and "1 個已存在會略過" in dlg.count.text()
+    assert len(dlg.parsed()) == 4
