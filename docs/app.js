@@ -3,7 +3,7 @@
   'use strict';
   const { Vault, notebookColor, PALETTE, VaultError, WrongPassword } = window.NVVault;
   const U = window.NVUrl, C = window.NVCrypto, NI = window.NVItems, NS = window.NVSched;
-  const APP_VERSION = '0.5.0';
+  const APP_VERSION = '0.5.1';
 
   /* ───────── Supabase（與 WealthMatrix / VaultMe / WorkPulse 同一個專案；公開金鑰，資料靠 RLS 保護） ───────── */
   const SB_URL = 'https://glbvqhfjqjsnboqkvgjg.supabase.co';
@@ -418,7 +418,7 @@
     const rowHtml = e => `<div class="item ${e.done ? 'done' : ''}">
         <input type="checkbox" data-act="toggleItem" data-id="${esc(e.id)}" ${e.done ? 'checked' : ''} aria-label="完成">
         <span class="t" data-act="editItem" data-id="${esc(e.id)}">${esc(e.text)}</span>
-        ${NI.ratingText(e.rating) ? `<span class="rt" data-act="editRating" data-id="${esc(e.id)}" title="點一下修改評分">★ ${NI.ratingText(e.rating)}</span>` : ''}
+        ${NI.ratingText(e.rating) ? `<span class="rt" data-act="editRating" data-id="${esc(e.id)}" title="點一下編輯">★ ${NI.ratingText(e.rating)}</span>` : ''}
         <button class="x" data-act="delItem" data-id="${esc(e.id)}" aria-label="刪除">✕</button></div>`;
     const rows = groups.map(([g, its]) => {
       const off = S.grpOff.has(g), [d, n] = NI.counts(its);
@@ -662,22 +662,36 @@
       const n = $('#itemInput'); if (n) n.focus();
     },
     toggleGroup(el) { const g = el.dataset.g || ''; if (S.grpOff.has(g)) S.grpOff.delete(g); else S.grpOff.add(g); render(false); },
-    async editRating(el) {
-      const e = findItem(el.dataset.id); if (!e) return;
-      const t = await askText('評分', '評分（0～10，留空 = 清除）', NI.ratingText(e.rating)); if (t == null) return;
-      let r; try { r = NI.parseRating(t); } catch (err) { toast(err.message); return; }
-      if (r === (e.rating == null ? null : e.rating)) return;
-      if (r == null) delete e.rating; else e.rating = r;
-      await saveCurrent(); render(false);
-    },
     async bulkItems() { S.tab = 'list'; await bulkItemsPaste(); },
     async toggleItem(el) { const e = findItem(el.dataset.id); if (!e) return; e.done = !e.done; await saveCurrent(); render(false); },
+    /** 點項目：編輯面板（文字 / 評分 / 分組）。 */
     async editItem(el) {
       const e = findItem(el.dataset.id); if (!e) return;
-      const t = await askText('修改項目', '項目內容', e.text); if (t == null) return;
-      const nt = String(t).trim().slice(0, NI.MAX_TEXT); if (!nt || nt === e.text) return;
-      e.text = nt; await saveCurrent(); render(false);
+      const names = NI.grouped(NI.itemsOf(S.data.entries)).map(x => x[0]).filter(Boolean);
+      const r = await sheet(`<h3>編輯項目</h3>
+        <label class="field"><span>項目內容</span><input id="it_t" value="${esc(e.text)}" maxlength="${NI.MAX_TEXT}" autocomplete="off"></label>
+        <label class="field"><span>評分（0～10，留空 = 沒有）</span><input id="it_r" value="${esc(NI.ratingText(e.rating))}" inputmode="decimal" autocomplete="off" placeholder="例如 8.5"></label>
+        <label class="field"><span>分組（可直接輸入新的；留空 = 未分組）</span><input id="it_g" list="it_gl" value="${esc(NI.groupOf(e))}" maxlength="${NI.MAX_GROUP}" autocomplete="off" placeholder="例如 未看電影"><datalist id="it_gl">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist></label>
+        <div class="small" id="it_msg" style="color:#ff8a9e;min-height:18px"></div>
+        <div class="actions"><button class="btn" data-r="">取消</button><button class="btn primary" data-r="ok">儲存</button></div>`,
+      { sticky: true, noFocus: true, setup: (ov, close) => {
+        const q = id => ov.querySelector('#' + id), msg = t => { q('it_msg').textContent = t; };
+        ov.addEventListener('click', ev => {
+          const b = ev.target.closest('[data-r]'); if (!b) return;
+          if (b.dataset.r !== 'ok') return close(null);
+          const text = q('it_t').value.trim().slice(0, NI.MAX_TEXT); if (!text) return msg('項目內容不能空白');
+          let rating; try { rating = NI.parseRating(q('it_r').value); } catch (err) { return msg(err.message); }
+          close({ text, rating, group: q('it_g').value.trim().slice(0, NI.MAX_GROUP) });
+        });
+      } });
+      if (!r) return;
+      let changed = false;
+      if (r.text !== e.text) { e.text = r.text; changed = true; }
+      if (r.rating !== (e.rating == null ? null : e.rating)) { if (r.rating == null) delete e.rating; else e.rating = r.rating; changed = true; }
+      if (r.group !== NI.groupOf(e)) { if (r.group) e.group = r.group; else delete e.group; changed = true; }
+      if (changed) { await saveCurrent(); render(false); }
     },
+    editRating(el) { return ACT.editItem(el); },
     async delItem(el) {
       const e = findItem(el.dataset.id); if (!e) return;
       S.data.entries = S.data.entries.filter(x => x.id !== e.id); await saveCurrent(); render(false); toast(`已刪除「${e.text}」`);
