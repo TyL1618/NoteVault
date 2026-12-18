@@ -222,3 +222,35 @@ def test_import_dialog_preview_counts(qapp):
     dlg.text.setPlainText(PASTE)
     assert dlg.ok.isEnabled() and "偵測到 4 個項目、2 個分組" in dlg.count.text() and "1 個已存在會略過" in dlg.count.text()
     assert len(dlg.parsed()) == 4
+
+
+def test_refresh_never_flashes_stray_top_level_windows(qapp):
+    """v0.5.2 修的 bug：評分標籤沒帶 parent 就 setVisible(True)，會變成獨立小視窗閃一下（載入 / 每次修改存檔都閃）。"""
+    from PyQt6.QtCore import QEvent, QObject
+    from PyQt6.QtWidgets import QWidget
+    from notevault.itemtools import parse_import
+
+    shown = []
+
+    class Spy(QObject):
+        def eventFilter(self, obj, ev):
+            if ev.type() == QEvent.Type.Show and isinstance(obj, QWidget) and obj.isWindow():
+                shown.append(type(obj).__name__)
+            return False
+
+    page, _ = _page(qapp)
+    page.show()
+    spy = Spy()
+    qapp.installEventFilter(spy)
+    try:
+        page.import_parsed(parse_import("***A***\n甲 ✓ 8.1\n乙 ✓ 9.0\n丙\n"))
+        it = page.items()[0]
+        page.set_text(it["id"], "甲甲")
+        page.set_done(it["id"], True)
+        page.set_rating(it["id"], 7.0)
+        page.set_group(it["id"], "B")
+        qapp.processEvents()
+    finally:
+        qapp.removeEventFilter(spy)
+        page.close()
+    assert shown == []
