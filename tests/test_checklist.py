@@ -177,13 +177,13 @@ def test_import_parsed_adds_groups_rating_and_skips_duplicates(qapp):
     page.add_text("洛基 - Loki")                                         # 已經手打過的
     changes = []
     page.changed.connect(lambda: changes.append(1))
-    assert page.import_parsed(parse_import(PASTE)) == (3, 1) and len(changes) == 1
+    assert page.import_parsed(parse_import(PASTE)) == (3, 1, 0) and len(changes) == 1
     by_text = {e["text"]: e for e in page.items()}
     assert by_text["沙丘1"]["group"] == "未看電影" and by_text["沙丘1"]["rating"] == 8.3 and by_text["沙丘1"]["done"]
     assert "rating" not in by_text["超人"] and by_text["洛基 - Loki"].get("group", "") == ""
-    assert page.import_parsed(parse_import(PASTE)) == (0, 4) and len(changes) == 1     # 再貼一次：全部略過、不通知
+    assert page.import_parsed(parse_import(PASTE)) == (0, 4, 0) and len(changes) == 1     # 再貼一次：全部略過、不通知
     page.set_data(None)
-    assert page.import_parsed(parse_import(PASTE)) == (0, 0)
+    assert page.import_parsed(parse_import(PASTE)) == (0, 0, 0)
 
 
 def test_grouped_view_headers_collapse_and_flat_view_unchanged(qapp):
@@ -244,6 +244,8 @@ def test_refresh_never_flashes_stray_top_level_windows(qapp):
     qapp.installEventFilter(spy)
     try:
         page.import_parsed(parse_import("***A***\n甲 ✓ 8.1\n乙 ✓ 9.0\n丙\n"))
+        page.import_parsed(parse_import("***B***\n歌一 F4\n歌二 C6\n", songs=True))
+        page.sort_box.setCurrentIndex(page.sort_box.findData("pitch"))
         it = page.items()[0]
         page.set_text(it["id"], "甲甲")
         page.set_done(it["id"], True)
@@ -254,3 +256,48 @@ def test_refresh_never_flashes_stray_top_level_windows(qapp):
         qapp.removeEventFilter(spy)
         page.close()
     assert shown == []
+
+
+# ───────── v0.6.0：歌曲（最高音、排序、我的最高音）─────────
+def test_song_import_fills_pitch_and_pitch_badge_colors(qapp):
+    from notevault.itemtools import parse_import
+    page, _ = _page(qapp)
+    page.add_text("淘汰")
+    out = page.import_parsed(parse_import("***想練***\n淘汰 A4\n天后 F4\n高歌 C6\n", songs=True))
+    assert out == (2, 1, 1)                                              # 加入 2、略過 1 個重複（淘汰）、補了 1 個最高音（淘汰）
+    by = {e["text"]: e for e in page.items()}
+    assert by["淘汰"]["pitch"] == "A4" and by["天后"]["pitch"] == "F4" and "group" not in by["淘汰"]
+    assert page.import_parsed(parse_import("淘汰 A4\n", songs=True)) == (0, 1, 0)   # 已經有最高音：不覆蓋、不通知
+    page.set_pitch(by["淘汰"]["id"], "#A4")
+    assert by["淘汰"]["pitch"] == "#A4"
+    page.set_pitch(by["淘汰"]["id"], None)
+    assert "pitch" not in by["淘汰"]
+    rows = {page.list.itemWidget(page.list.item(i)).label.text(): page.list.itemWidget(page.list.item(i))
+            for i in range(page.list.count()) if hasattr(page.list.itemWidget(page.list.item(i)), "label")}
+    assert rows["天后"].pitch_lab.text() == "♪ F4" and "唱得到" in rows["天后"].pitch_lab.toolTip()   # 預設最高音 #A4
+    assert "太高" not in rows["高歌"].pitch_lab.toolTip() and "高很多" in rows["高歌"].pitch_lab.toolTip()
+    assert not rows["淘汰"].pitch_lab.isVisibleTo(rows["淘汰"])
+
+
+def test_sort_mode_is_remembered_per_notebook_in_local_prefs(qapp):
+    prefs = {}
+    page, _ = _page(qapp)
+    page.pref_get = lambda k, d=None: prefs.get(k, d)
+    page.pref_set = lambda k, v: prefs.__setitem__(k, v)
+    page.nb_id = "nb1"
+    for t in ("三個字啊", "短", "中間吧"):
+        page.add_text(t)
+    page.set_data(page.data)
+    assert page.sort_mode() == "added"
+    page.sort_box.setCurrentIndex(page.sort_box.findData("len"))
+    assert prefs["item_sort"] == {"nb1": "len"}
+    texts = [page.list.itemWidget(page.list.item(i)).label.text() for i in range(page.list.count())]
+    assert texts == ["短", "中間吧", "三個字啊"]
+    page.nb_id = "nb2"
+    page.set_data(page.data)
+    assert page.sort_mode() == "added" and page.sort_box.currentData() == "added"    # 別本筆記本不受影響
+    page.nb_id = "nb1"
+    page.set_data(page.data)
+    assert page.sort_box.currentData() == "len"
+    page.pref_set("top_note", "C5")
+    assert page.top_note() == "C5"

@@ -5,62 +5,222 @@
       "name": "手機筆記片單格式：標題、分隔線、行尾 ✓ 與評分",
       "input": "***影集***\n洛基 (Loki) ✓\n零日風暴\n怪醫豪斯 (house) \n===========================\n***未看電影***\n超人\n沙丘1                           ✓ 8.3\n會計師                         ✓  8.5\n會計師2 \n蝙蝠俠：開戰時刻    ✓   8.9\n飢餓遊戲1                 ✓   8.0\n決勝21點\n刺激1995                    ✓  9.1\n",
       "expect": [
-        {"text": "洛基 (Loki)", "group": "影集", "done": true, "rating": null},
-        {"text": "零日風暴", "group": "影集", "done": false, "rating": null},
-        {"text": "怪醫豪斯 (house)", "group": "影集", "done": false, "rating": null},
-        {"text": "超人", "group": "未看電影", "done": false, "rating": null},
-        {"text": "沙丘1", "group": "未看電影", "done": true, "rating": 8.3},
-        {"text": "會計師", "group": "未看電影", "done": true, "rating": 8.5},
-        {"text": "會計師2", "group": "未看電影", "done": false, "rating": null},
-        {"text": "蝙蝠俠：開戰時刻", "group": "未看電影", "done": true, "rating": 8.9},
-        {"text": "飢餓遊戲1", "group": "未看電影", "done": true, "rating": 8.0},
-        {"text": "決勝21點", "group": "未看電影", "done": false, "rating": null},
-        {"text": "刺激1995", "group": "未看電影", "done": true, "rating": 9.1}
+        {
+          "text": "洛基 (Loki)",
+          "group": "影集",
+          "done": true,
+          "rating": null
+        },
+        {
+          "text": "零日風暴",
+          "group": "影集",
+          "done": false,
+          "rating": null
+        },
+        {
+          "text": "怪醫豪斯 (house)",
+          "group": "影集",
+          "done": false,
+          "rating": null
+        },
+        {
+          "text": "超人",
+          "group": "未看電影",
+          "done": false,
+          "rating": null
+        },
+        {
+          "text": "沙丘1",
+          "group": "未看電影",
+          "done": true,
+          "rating": 8.3
+        },
+        {
+          "text": "會計師",
+          "group": "未看電影",
+          "done": true,
+          "rating": 8.5
+        },
+        {
+          "text": "會計師2",
+          "group": "未看電影",
+          "done": false,
+          "rating": null
+        },
+        {
+          "text": "蝙蝠俠：開戰時刻",
+          "group": "未看電影",
+          "done": true,
+          "rating": 8.9
+        },
+        {
+          "text": "飢餓遊戲1",
+          "group": "未看電影",
+          "done": true,
+          "rating": 8.0
+        },
+        {
+          "text": "決勝21點",
+          "group": "未看電影",
+          "done": false,
+          "rating": null
+        },
+        {
+          "text": "刺激1995",
+          "group": "未看電影",
+          "done": true,
+          "rating": 9.1
+        }
       ]
     },
     {
       "name": "沒有標題 = 未分組；空行、分隔線、全形空白與 Tab 都處理",
-      "input": "\n牛奶\n\u3000雞蛋\u3000\n-----\n\t麵包\t\n",
+      "input": "\n牛奶\n　雞蛋　\n-----\n\t麵包\t\n",
       "expect": [
-        {"text": "牛奶", "group": "", "done": false, "rating": null},
-        {"text": "雞蛋", "group": "", "done": false, "rating": null},
-        {"text": "麵包", "group": "", "done": false, "rating": null}
+        {
+          "text": "牛奶",
+          "group": "",
+          "done": false,
+          "rating": null
+        },
+        {
+          "text": "雞蛋",
+          "group": "",
+          "done": false,
+          "rating": null
+        },
+        {
+          "text": "麵包",
+          "group": "",
+          "done": false,
+          "rating": null
+        }
       ]
     },
     {
       "name": "項目符號、編號、核取方塊",
       "input": "- 牛奶\n• 雞蛋\n1. 麵包\n2、 起司\n[x] 優格\n- [ ] 蘋果\n☑ 香蕉\n☐ 橘子\n✅ 西瓜\n",
       "expect": [
-        {"text": "牛奶", "group": "", "done": false, "rating": null},
-        {"text": "雞蛋", "group": "", "done": false, "rating": null},
-        {"text": "麵包", "group": "", "done": false, "rating": null},
-        {"text": "起司", "group": "", "done": false, "rating": null},
-        {"text": "優格", "group": "", "done": true, "rating": null},
-        {"text": "蘋果", "group": "", "done": false, "rating": null},
-        {"text": "香蕉", "group": "", "done": true, "rating": null},
-        {"text": "橘子", "group": "", "done": false, "rating": null},
-        {"text": "西瓜", "group": "", "done": true, "rating": null}
+        {
+          "text": "牛奶",
+          "group": "",
+          "done": false,
+          "rating": null
+        },
+        {
+          "text": "雞蛋",
+          "group": "",
+          "done": false,
+          "rating": null
+        },
+        {
+          "text": "麵包",
+          "group": "",
+          "done": false,
+          "rating": null
+        },
+        {
+          "text": "起司",
+          "group": "",
+          "done": false,
+          "rating": null
+        },
+        {
+          "text": "優格",
+          "group": "",
+          "done": true,
+          "rating": null
+        },
+        {
+          "text": "蘋果",
+          "group": "",
+          "done": false,
+          "rating": null
+        },
+        {
+          "text": "香蕉",
+          "group": "",
+          "done": true,
+          "rating": null
+        },
+        {
+          "text": "橘子",
+          "group": "",
+          "done": false,
+          "rating": null
+        },
+        {
+          "text": "西瓜",
+          "group": "",
+          "done": true,
+          "rating": null
+        }
       ]
     },
     {
       "name": "各種標題寫法；同名標題之後仍歸同一組",
       "input": "=== 水果 ===\n蘋果\n# 飲料\n可樂\n＊＊＊水果＊＊＊\n香蕉\n",
       "expect": [
-        {"text": "蘋果", "group": "水果", "done": false, "rating": null},
-        {"text": "可樂", "group": "飲料", "done": false, "rating": null},
-        {"text": "香蕉", "group": "水果", "done": false, "rating": null}
+        {
+          "text": "蘋果",
+          "group": "水果",
+          "done": false,
+          "rating": null
+        },
+        {
+          "text": "可樂",
+          "group": "飲料",
+          "done": false,
+          "rating": null
+        },
+        {
+          "text": "香蕉",
+          "group": "水果",
+          "done": false,
+          "rating": null
+        }
       ]
     },
     {
       "name": "沒有打勾的數字不是評分；評分只認 0～10；數字開頭的名稱不被當成編號",
       "input": "沙丘 2\n魔戒3 8.9\n奇怪 ✓ 11\n21點\n2.5 小時紀錄片\n十誡 ✓ 10\n",
       "expect": [
-        {"text": "沙丘 2", "group": "", "done": false, "rating": null},
-        {"text": "魔戒3 8.9", "group": "", "done": false, "rating": null},
-        {"text": "奇怪 ✓ 11", "group": "", "done": false, "rating": null},
-        {"text": "21點", "group": "", "done": false, "rating": null},
-        {"text": "2.5 小時紀錄片", "group": "", "done": false, "rating": null},
-        {"text": "十誡", "group": "", "done": true, "rating": 10.0}
+        {
+          "text": "沙丘 2",
+          "group": "",
+          "done": false,
+          "rating": null
+        },
+        {
+          "text": "魔戒3 8.9",
+          "group": "",
+          "done": false,
+          "rating": null
+        },
+        {
+          "text": "奇怪 ✓ 11",
+          "group": "",
+          "done": false,
+          "rating": null
+        },
+        {
+          "text": "21點",
+          "group": "",
+          "done": false,
+          "rating": null
+        },
+        {
+          "text": "2.5 小時紀錄片",
+          "group": "",
+          "done": false,
+          "rating": null
+        },
+        {
+          "text": "十誡",
+          "group": "",
+          "done": true,
+          "rating": 10.0
+        }
       ]
     },
     {
@@ -70,22 +230,374 @@
     }
   ],
   "keys": [
-    ["怪醫豪斯 - House", "怪醫豪斯"],
-    ["怪醫豪斯 (house)", "怪醫豪斯"],
-    ["  怪醫豪斯  ", "怪醫豪斯"],
-    ["The Office", "theoffice"],
-    ["我們的辦公室 - The Office", "我們的辦公室"],
-    ["沙丘 (2021)", "沙丘(2021)"],
-    ["沙丘1", "沙丘1"],
-    ["(abc)", "(abc)"]
+    [
+      "怪醫豪斯 - House",
+      "怪醫豪斯"
+    ],
+    [
+      "怪醫豪斯 (house)",
+      "怪醫豪斯"
+    ],
+    [
+      "  怪醫豪斯  ",
+      "怪醫豪斯"
+    ],
+    [
+      "The Office",
+      "theoffice"
+    ],
+    [
+      "我們的辦公室 - The Office",
+      "我們的辦公室"
+    ],
+    [
+      "沙丘 (2021)",
+      "沙丘(2021)"
+    ],
+    [
+      "沙丘1",
+      "沙丘1"
+    ],
+    [
+      "(abc)",
+      "(abc)"
+    ]
   ],
   "dedupe": [
     {
       "name": "已存在的略過（中英文寫法不同也算同一個）；貼上內容自己重複也略過；順序照貼上",
-      "existing": ["怪醫豪斯 - House", "洛基 - Loki"],
+      "existing": [
+        "怪醫豪斯 - House",
+        "洛基 - Loki"
+      ],
       "input": "***影集***\n洛基 (Loki) ✓\n怪醫豪斯 (house)\n閃電俠 (The Flash)\n閃電俠\n李奧納多\n",
-      "expect_added": ["閃電俠 (The Flash)", "李奧納多"],
+      "expect_added": [
+        "閃電俠 (The Flash)",
+        "李奧納多"
+      ],
       "expect_dup": 3
+    }
+  ],
+  "songs_parse": [
+    {
+      "name": "歌曲模式：歌名後的音名 = 最高音；✓ 不算已完成；其他照舊",
+      "input": "***想練***\n天后 F4\n淘汰      A4\nMarry me\n學不會  #D5\nLemon ✓\n一路向北 A#4\nToo good at goodbyes C5\n玫瑰 g5\nA4\n",
+      "expect": [
+        {
+          "text": "天后",
+          "group": "想練",
+          "done": false,
+          "rating": null,
+          "pitch": "F4"
+        },
+        {
+          "text": "淘汰",
+          "group": "想練",
+          "done": false,
+          "rating": null,
+          "pitch": "A4"
+        },
+        {
+          "text": "Marry me",
+          "group": "想練",
+          "done": false,
+          "rating": null,
+          "pitch": null
+        },
+        {
+          "text": "學不會",
+          "group": "想練",
+          "done": false,
+          "rating": null,
+          "pitch": "#D5"
+        },
+        {
+          "text": "Lemon",
+          "group": "想練",
+          "done": false,
+          "rating": null,
+          "pitch": null
+        },
+        {
+          "text": "一路向北",
+          "group": "想練",
+          "done": false,
+          "rating": null,
+          "pitch": "#A4"
+        },
+        {
+          "text": "Too good at goodbyes",
+          "group": "想練",
+          "done": false,
+          "rating": null,
+          "pitch": "C5"
+        },
+        {
+          "text": "玫瑰 g5",
+          "group": "想練",
+          "done": false,
+          "rating": null,
+          "pitch": null
+        },
+        {
+          "text": "A4",
+          "group": "想練",
+          "done": false,
+          "rating": null,
+          "pitch": null
+        }
+      ]
+    }
+  ],
+  "pitch_values": [
+    [
+      "C0",
+      0
+    ],
+    [
+      "A4",
+      57
+    ],
+    [
+      "#A4",
+      58
+    ],
+    [
+      "A#4",
+      58
+    ],
+    [
+      "a4",
+      57
+    ],
+    [
+      "F4",
+      53
+    ],
+    [
+      "C5",
+      60
+    ],
+    [
+      "#D7",
+      87
+    ],
+    [
+      "D7",
+      86
+    ],
+    [
+      "B5",
+      71
+    ],
+    [
+      "",
+      null
+    ],
+    [
+      "H4",
+      null
+    ],
+    [
+      "A9",
+      null
+    ],
+    [
+      null,
+      null
+    ]
+  ],
+  "pitch_parse": [
+    [
+      "a4",
+      "A4"
+    ],
+    [
+      " #a4 ",
+      "#A4"
+    ],
+    [
+      "A#4",
+      "#A4"
+    ],
+    [
+      "A♯4",
+      "#A4"
+    ],
+    [
+      "",
+      null
+    ],
+    [
+      "  ",
+      null
+    ]
+  ],
+  "pitch_bad": [
+    "H4",
+    "A",
+    "4",
+    "A44",
+    "B#",
+    "ab4"
+  ],
+  "pitch_level": [
+    [
+      "A4",
+      "#A4",
+      "ok"
+    ],
+    [
+      "#A4",
+      "#A4",
+      "ok"
+    ],
+    [
+      "B4",
+      "#A4",
+      "edge"
+    ],
+    [
+      "C5",
+      "#A4",
+      "edge"
+    ],
+    [
+      "#C5",
+      "#A4",
+      "high"
+    ],
+    [
+      "C5",
+      "B4",
+      "edge"
+    ],
+    [
+      "",
+      "#A4",
+      ""
+    ],
+    [
+      "A4",
+      "",
+      ""
+    ],
+    [
+      "D5",
+      "#A4",
+      "high"
+    ]
+  ],
+  "songs_dedupe": [
+    {
+      "name": "歌曲模式：音高補到已存在的歌；貼上內容自己重複的後一行補前一行；已有最高音的不覆蓋",
+      "existing": [
+        {
+          "text": "淘汰"
+        },
+        {
+          "text": "天后",
+          "pitch": "F4"
+        }
+      ],
+      "input": "淘汰 A4\n天后 G4\n新歌\n新歌 B4\n另一首 C5\n",
+      "expect_added": [
+        {
+          "text": "新歌",
+          "pitch": "B4"
+        },
+        {
+          "text": "另一首",
+          "pitch": "C5"
+        }
+      ],
+      "expect_existing": [
+        {
+          "text": "淘汰",
+          "pitch": "A4"
+        },
+        {
+          "text": "天后",
+          "pitch": "F4"
+        }
+      ],
+      "expect_dup": 3,
+      "expect_filled": 2
+    }
+  ],
+  "sort": [
+    {
+      "name": [
+        "c",
+        "f",
+        "b",
+        "d",
+        "a",
+        "e"
+      ],
+      "items": [
+        {
+          "id": "a",
+          "text": "流沙",
+          "pitch": "B4",
+          "added": 1
+        },
+        {
+          "id": "b",
+          "text": "天后",
+          "pitch": "F4",
+          "added": 2
+        },
+        {
+          "id": "c",
+          "text": "Someone you loved",
+          "pitch": "A4",
+          "added": 3
+        },
+        {
+          "id": "d",
+          "text": "情歌",
+          "added": 4
+        },
+        {
+          "id": "e",
+          "text": "摯友",
+          "pitch": "G4",
+          "added": 5,
+          "done": true
+        },
+        {
+          "id": "f",
+          "text": "不搭",
+          "pitch": "G4",
+          "added": 6
+        }
+      ],
+      "added": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "f",
+        "e"
+      ],
+      "len": [
+        "f",
+        "b",
+        "d",
+        "a",
+        "c",
+        "e"
+      ],
+      "pitch": [
+        "b",
+        "f",
+        "c",
+        "a",
+        "d",
+        "e"
+      ],
+      "title": "四種排序；完成的永遠沉底；沒最高音的排最後"
     }
   ]
 }

@@ -50,3 +50,53 @@ def test_rating_helpers():
     for bad in ("11", "-1", "abc"):
         with pytest.raises(ValueError):
             T.parse_rating(bad)
+
+
+# ───────── v0.6.0：歌曲模式 / 最高音 / 排序（與 PWA 共用測資）─────────
+@pytest.mark.parametrize("case", CASES["songs_parse"], ids=[c["name"] for c in CASES["songs_parse"]])
+def test_parse_import_songs_mode(case):
+    assert T.parse_import(case["input"], songs=True) == case["expect"]
+
+
+def test_songs_mode_is_opt_in():
+    assert T.parse_import("天后 F4\n", songs=False) == [{"text": "天后 F4", "group": "", "done": False, "rating": None}]
+
+
+@pytest.mark.parametrize("text,value", CASES["pitch_values"])
+def test_pitch_value(text, value):
+    assert T.pitch_value(text) == value
+
+
+@pytest.mark.parametrize("raw,canon", CASES["pitch_parse"])
+def test_parse_pitch(raw, canon):
+    assert T.parse_pitch(raw) == canon
+
+
+@pytest.mark.parametrize("bad", CASES["pitch_bad"])
+def test_parse_pitch_rejects(bad):
+    with pytest.raises(ValueError):
+        T.parse_pitch(bad)
+
+
+@pytest.mark.parametrize("p,top,level", CASES["pitch_level"])
+def test_pitch_level(p, top, level):
+    assert T.pitch_level(p, top) == level
+
+
+@pytest.mark.parametrize("case", CASES["songs_dedupe"], ids=[c["name"] for c in CASES["songs_dedupe"]])
+def test_songs_import_merges_pitch_into_existing(case):
+    existing = [T.new_item(e["text"], pitch=e.get("pitch")) for e in case["existing"]]
+    parsed = T.parse_import(case["input"], songs=True)
+    items, dup = T.build_import(parsed, existing, now=1.0)
+    filled = T.fill_pitch(parsed, existing, items)
+    assert [{"text": i["text"], "pitch": i.get("pitch")} for i in items] == [{"text": a["text"], "pitch": a["pitch"]} for a in case["expect_added"]]
+    assert [{"text": i["text"], "pitch": i.get("pitch")} for i in existing] == [{"text": a["text"], "pitch": a["pitch"]} for a in case["expect_existing"]]
+    assert dup == case["expect_dup"] and filled == case["expect_filled"]
+
+
+@pytest.mark.parametrize("case", CASES["sort"], ids=[c["title"] for c in CASES["sort"]])
+def test_sorted_items_modes(case):
+    items = [dict(i, kind="item") for i in case["items"]]
+    for mode in T.SORT_MODES:
+        assert [e["id"] for e in T.sorted_items(items, mode)] == case[mode], mode
+    assert [e["id"] for e in dict(T.grouped(items, "len"))[""]] == case["len"]

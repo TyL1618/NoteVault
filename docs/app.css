@@ -94,6 +94,9 @@ button { cursor: pointer; }
 .item.done .t { color: var(--muted); text-decoration: line-through; }
 .item .x { background: none; border: 0; color: var(--muted); font-size: 16px; padding: 10px 12px; }
 .item .x:hover { color: #ff6b81; }
+.item .pt { flex: none; font-size: 13px; font-weight: 700; padding: 10px 2px; cursor: pointer; }
+.item .pt-ok { color: #00e08a; } .item .pt-edge { color: #ffbb00; } .item .pt-high { color: #ff5b73; } .item .pt-none { color: var(--muted); }
+.item.done .pt { color: var(--muted); }
 .item .rt { flex: none; color: var(--amber, #ffbb00); font-size: 13px; padding: 10px 2px; cursor: pointer; }
 .item.done .rt { color: var(--muted); }
 .grp { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px 6px; color: var(--accent); font-weight: 700; cursor: pointer; user-select: none; }

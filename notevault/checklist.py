@@ -7,17 +7,21 @@
 from __future__ import annotations
 
 from PyQt6.QtCore import QSize, QTimer, Qt, pyqtSignal
-from PyQt6.QtWidgets import (QCheckBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-                             QMenu, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
+                             QListWidgetItem, QMenu, QVBoxLayout, QWidget)
 
 from notevault.dialogs import ChecklistImportDialog, confirm
-from notevault.itemtools import (ITEM_KIND, MAX_GROUP, MAX_TEXT, build_import, counts, group_of, grouped, is_item,  # noqa: F401
-                                 new_item, ordered, parse_rating, rating_text)
+from notevault.itemtools import (ITEM_KIND, MAX_GROUP, MAX_TEXT, SORT_MODES, build_import, counts, fill_pitch,  # noqa: F401
+                                 group_of, grouped, is_item, new_item, ordered, parse_pitch, parse_rating,
+                                 pitch_level, rating_text)
 from notevault.theme import Colors
 from notevault.widgets import make_btn
 
 ROW_H = 40
 HEAD_H = 34
+SORT_LABELS = {"added": "加入順序", "len": "字數", "pitch": "最高音", "name": "名稱"}
+DEFAULT_TOP_NOTE = "#A4"                 # 「我的最高音」預設值（可在清單頁底部改，只存在這台電腦）
+LEVEL_COLORS = {"ok": Colors.SUCCESS, "edge": Colors.AMBER, "high": Colors.DANGER}
 
 
 # ───────── 介面 ─────────
@@ -33,7 +37,7 @@ class ItemRow(QWidget):
     editRequested = pyqtSignal(str)
     deleteRequested = pyqtSignal(str)
 
-    def __init__(self, item: dict, parent=None):
+    def __init__(self, item: dict, parent=None, top_note: str = ""):
         super().__init__(parent)
         self.item_id = item["id"]
         done = bool(item.get("done"))
@@ -57,7 +61,16 @@ class ItemRow(QWidget):
         self.label.setStyleSheet(f"color:{Colors.TEXT_MUTED if done else Colors.TEXT_PRIMARY}; background:transparent;")
         self.label.doubleClicked.connect(lambda: self.editRequested.emit(self.item_id))
         lay.addWidget(self.label, 1)
-        # 注意：一定要帶 parent。沒有 parent 就 setVisible(True) 會變成獨立的小視窗閃一下（TitleBarStyler 還會幫它上色）
+        # 注意：下面兩個標籤一定要帶 parent。沒有 parent 就 setVisible(True) 會變成獨立的小視窗閃一下（TitleBarStyler 還會幫它上色）
+        pitch = item.get("pitch") or ""
+        self.pitch_lab = QLabel(f"♪ {pitch}" if pitch else "", self)
+        level = pitch_level(pitch, top_note)
+        self.pitch_lab.setToolTip("最高音" + {"ok": "（唱得到）", "edge": "（比你的最高音高一點，勉強）", "high": "（比你的最高音高很多）"}.get(level, "")
+                                  + "（右鍵 → 最高音… 可修改）")
+        self.pitch_lab.setStyleSheet(f"color:{LEVEL_COLORS.get(level, Colors.TEXT_SECONDARY) if not done else Colors.TEXT_MUTED}; "
+                                     "background:transparent; font-weight:bold;")
+        lay.addWidget(self.pitch_lab)
+        self.pitch_lab.setVisible(bool(pitch))
         self.rating_lab = QLabel(f"★ {rating_text(item.get('rating'))}" if rating_text(item.get("rating")) else "", self)
         self.rating_lab.setToolTip("評分（右鍵 → 評分… 可修改）")
         self.rating_lab.setStyleSheet(f"color:{Colors.AMBER if not done else Colors.TEXT_MUTED}; background:transparent;")
@@ -99,6 +112,9 @@ class ChecklistPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.data: dict | None = None
+        self.nb_id: str | None = None                   # 目前的筆記本（排序偏好依筆記本分開記）；由 NotebookView.load 設定
+        self.pref_get = lambda key, default=None: default       # 本機偏好（排序、我的最高音）；由 MainWindow 接上 config.json
+        self.pref_set = lambda key, value: None
         self._collapsed: set[str] = set()
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -137,6 +153,15 @@ class ChecklistPage(QWidget):
         self.count_lab = QLabel("")
         self.count_lab.setStyleSheet(f"color:{Colors.TEXT_MUTED}; font-size:12px; background:transparent;")
         foot.addWidget(self.count_lab, 1)
+        self.sort_box = QComboBox()
+        for m in SORT_MODES:
+            self.sort_box.addItem("排序：" + SORT_LABELS[m], m)
+        self.sort_box.setToolTip("清單的排列方式（只影響這台電腦的顯示；完成的項目永遠在最後）")
+        self.sort_box.currentIndexChanged.connect(self._sort_changed)
+        foot.addWidget(self.sort_box)
+        self.top_btn = make_btn("♪ 我的最高音", "ghost", "設定你唱得到的最高音；歌曲的最高音會依此標示綠（唱得到）/ 黃（勉強）/ 紅（太高）")
+        self.top_btn.clicked.connect(self._ask_top_note)
+        foot.addWidget(self.top_btn)
         self.uncheck_btn = make_btn("全部取消勾選", "ghost", "把所有項目改回未完成（重複使用的購物清單很方便）")
         self.uncheck_btn.clicked.connect(self.uncheck_all)
         foot.addWidget(self.uncheck_btn)
@@ -150,7 +175,38 @@ class ChecklistPage(QWidget):
         self.data = data
         self._collapsed.clear()
         self.input.clear()
+        self.sort_box.blockSignals(True)
+        self.sort_box.setCurrentIndex(max(0, self.sort_box.findData(self.sort_mode())))
+        self.sort_box.blockSignals(False)
         self.refresh()
+
+    # ── 本機偏好 ──
+    def sort_mode(self) -> str:
+        m = (self.pref_get("item_sort", {}) or {}).get(self.nb_id or "", "added")
+        return m if m in SORT_MODES else "added"
+
+    def top_note(self) -> str:
+        return self.pref_get("top_note", DEFAULT_TOP_NOTE) or ""
+
+    def _sort_changed(self):
+        if self.nb_id is None:
+            return
+        prefs = dict(self.pref_get("item_sort", {}) or {})
+        prefs[self.nb_id] = self.sort_box.currentData()
+        self.pref_set("item_sort", prefs)
+        self.refresh()
+
+    def _ask_top_note(self):
+        while True:
+            text, ok = QInputDialog.getText(self, "我的最高音", "你唱得到的最高音（例如 #A4、C5；留空 = 不標示）：", text=self.top_note())
+            if not ok:
+                return
+            try:
+                self.pref_set("top_note", parse_pitch(text) or "")
+                self.refresh()
+                return
+            except ValueError as e:
+                self.message.emit(str(e))
 
     def items(self) -> list[dict]:
         if self.data is None:
@@ -175,15 +231,29 @@ class ChecklistPage(QWidget):
             e["done"] = done
             self._changed()
 
-    def import_parsed(self, parsed: list[dict]) -> tuple[int, int]:
-        """加入批次貼上解析出來的項目（已存在的略過）。回傳 (加入幾筆, 略過幾筆重複)。"""
+    def import_parsed(self, parsed: list[dict]) -> tuple[int, int, int]:
+        """加入批次貼上解析出來的項目（已存在的略過；歌曲模式會把最高音補到歌名相同的項目）。
+        回傳 (加入幾筆, 略過幾筆重複, 補了幾個最高音)。"""
         if self.data is None:
-            return 0, 0
-        new, dup = build_import(parsed, self.items())
+            return 0, 0, 0
+        existing = self.items()
+        new, dup = build_import(parsed, existing)
+        filled = fill_pitch(parsed, existing, new)
         if new:
             self.data["entries"].extend(new)
+        if new or filled:
             self._changed()
-        return len(new), dup
+        return len(new), dup, filled
+
+    def set_pitch(self, item_id: str, pitch: str | None):
+        e = self._find(item_id)
+        if e is None or (e.get("pitch") or None) == pitch:
+            return
+        if pitch is None:
+            e.pop("pitch", None)
+        else:
+            e["pitch"] = pitch
+        self._changed()
 
     def set_rating(self, item_id: str, rating: float | None):
         e = self._find(item_id)
@@ -239,7 +309,8 @@ class ChecklistPage(QWidget):
     # ── 畫面 ──
     def refresh(self):
         items = self.items()
-        groups = grouped(items)
+        groups = grouped(items, self.sort_mode())
+        top = self.top_note()
         headers = any(g for g, _ in groups)             # 有任何分組才顯示標題列；純單一清單的畫面跟以前完全一樣
         self.list.clear()
         for g, its in groups:
@@ -254,7 +325,7 @@ class ChecklistPage(QWidget):
                 if g in self._collapsed:
                     continue
             for it in its:
-                row = ItemRow(it)
+                row = ItemRow(it, self.list.viewport(), top)
                 row.toggled.connect(lambda i, on: QTimer.singleShot(0, lambda: self.set_done(i, on)))
                 row.editRequested.connect(lambda i: QTimer.singleShot(0, lambda: self._edit(i)))
                 row.deleteRequested.connect(lambda i: QTimer.singleShot(0, lambda: self.delete(i)))
@@ -268,6 +339,9 @@ class ChecklistPage(QWidget):
         self.count_lab.setText(f"已完成 {done} / {total}" + ("　🎉 全部完成" if total and done == total else "") if total else "")
         self.uncheck_btn.setEnabled(done > 0)
         self.clear_btn.setEnabled(done > 0)
+        self.sort_box.setVisible(total > 1)
+        self.top_btn.setVisible(any(e.get("pitch") for e in items))
+        self.top_btn.setText(f"♪ 我的最高音 {top}" if top else "♪ 我的最高音")
 
     def _toggle_group(self, name: str):
         self._collapsed.symmetric_difference_update({name})
@@ -306,6 +380,20 @@ class ChecklistPage(QWidget):
             except ValueError:
                 self.message.emit("評分要是 0 到 10 的數字，例如 8.5")
 
+    def _ask_pitch(self, item_id: str):
+        e = self._find(item_id)
+        if e is None:
+            return
+        while True:
+            text, ok = QInputDialog.getText(self, "最高音", "這首歌的最高音（例如 A4、#A4；留空 = 清除）：", text=e.get("pitch") or "")
+            if not ok:
+                return
+            try:
+                self.set_pitch(item_id, parse_pitch(text))
+                return
+            except ValueError as err:
+                self.message.emit(str(err))
+
     def _ask_group(self, item_id: str):
         e = self._find(item_id)
         if e is None:
@@ -323,8 +411,9 @@ class ChecklistPage(QWidget):
         dlg = ChecklistImportDialog(self.items(), self)
         if dlg.exec() != dlg.DialogCode.Accepted:
             return
-        added, dup = self.import_parsed(dlg.parsed())
-        self.message.emit(f"已加入 {added} 個項目" + (f"（略過 {dup} 個重複）" if dup else ""))
+        added, dup, filled = self.import_parsed(dlg.parsed())
+        self.message.emit(f"已加入 {added} 個項目" + (f"（略過 {dup} 個重複）" if dup else "")
+                          + (f"，補上 {filled} 個最高音" if filled else ""))
 
     def _ask_clear_done(self):
         done = sum(1 for e in self.items() if e.get("done"))
@@ -343,6 +432,7 @@ class ChecklistPage(QWidget):
         m.addAction("標示為未完成" if e.get("done") else "標示為完成", lambda: self.set_done(item_id, not e.get("done")))
         m.addAction("修改…", lambda: self._edit(item_id))
         m.addAction("評分…", lambda: self._ask_rating(item_id))
+        m.addAction("最高音…", lambda: self._ask_pitch(item_id))
         m.addAction("移到分組…", lambda: self._ask_group(item_id))
         m.addAction("刪除", lambda: self.delete(item_id))
         m.exec(self.list.viewport().mapToGlobal(pos))

@@ -55,5 +55,10 @@
 - `group` / `rating` 是選填欄位，沒有就不寫（別寫 `null` / 空字串，會讓兩台比對內容時多出無謂的差異）。
 - 這份測資是仿格式寫的；**不要把使用者真實的片單 / 筆記內容放進 repo**（repo 公開）。
 
+## v0.6.0 歌曲：最高音 / 排序（DEVDOC §10.14）
+- 項目多選填欄位 `pitch`；排序與「我的最高音」是**本機偏好**（桌面 `config.json`、PWA `notevault.cfg`），刻意不同步（`merge_notebook` 不保留筆記本層級的新欄位）。
+- 音名規則（`parse_pitch / pitch_value / pitch_level`）與排序在 `itemtools.py` ↔ `nvitems.js`，同樣共用 `checklist_import_cases.json`。
+- 清單列內 widget 一律帶 parent（見 §10.14 地雷）。
+
 ## DEVDOC 索引
 - 1 概觀（含密碼與救援設計）｜2 檔案結構｜3 環境與相依｜4 打包｜5 Icon｜6 使用者資料｜7 測試｜8 踩雷｜9 變更紀錄｜10 雲端同步與 PWA（10.8 行程表、10.9 行程獨立與隱藏筆記本）

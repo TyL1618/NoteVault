@@ -79,3 +79,23 @@ test('含分組 / 評分的項目兩邊同時改 → 留較新的、不產生衝
   assert.equal(out.entries.length, 1); assert.equal(out.entries[0].done, true); assert.equal(out.entries[0].group, '電影');
   assert.deepEqual(M.mergeNotebook(b, a, 4000), out);
 });
+
+/* ───────── v0.6.0：歌曲模式 / 最高音 / 排序（與 tests/test_itemtools.py 共用測資）───────── */
+for (const c of CASES.songs_parse) test(`parseImport 歌曲模式：${c.name}`, () => assert.deepEqual(I.parseImport(c.input, true), c.expect));
+test('歌曲模式要主動開：一般模式不解析音名', () => assert.deepEqual(I.parseImport('天后 F4\n'), [{ text: '天后 F4', group: '', done: false, rating: null }]));
+for (const [t, v] of CASES.pitch_values) test(`pitchValue(${JSON.stringify(t)}) = ${v}`, () => assert.equal(I.pitchValue(t), v));
+for (const [raw, canon] of CASES.pitch_parse) test(`parsePitch(${JSON.stringify(raw)})`, () => assert.equal(I.parsePitch(raw), canon));
+for (const bad of CASES.pitch_bad) test(`parsePitch 拒絕 ${JSON.stringify(bad)}`, () => assert.throws(() => I.parsePitch(bad)));
+for (const [p, top, lv] of CASES.pitch_level) test(`pitchLevel(${JSON.stringify(p)}, ${JSON.stringify(top)}) = ${JSON.stringify(lv)}`, () => assert.equal(I.pitchLevel(p, top), lv));
+for (const c of CASES.songs_dedupe) test(`歌曲模式匯入：${c.name}`, () => {
+  let n = 0; const existing = c.existing.map((e, i) => I.newItem(e.text, 'e' + i, 1, { pitch: e.pitch }));
+  const parsed = I.parseImport(c.input, true), { items, dup } = I.buildImport(parsed, existing, 1, () => 'n' + (n++)), filled = I.fillPitch(parsed, existing, items);
+  assert.deepEqual(items.map(i => ({ text: i.text, pitch: i.pitch })), c.expect_added);
+  assert.deepEqual(existing.map(i => ({ text: i.text, pitch: i.pitch })), c.expect_existing);
+  assert.equal(dup, c.expect_dup); assert.equal(filled, c.expect_filled);
+});
+for (const c of CASES.sort) test(`sortedItems：${c.title}`, () => {
+  const items = c.items.map(i => Object.assign({ kind: 'item' }, i));
+  for (const mode of I.SORT_MODES) assert.deepEqual(I.sortedItems(items, mode).map(e => e.id), c[mode], mode);
+  assert.deepEqual(I.grouped(items, 'len').find(x => x[0] === '')[1].map(e => e.id), c.len);
+});

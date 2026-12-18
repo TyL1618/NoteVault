@@ -149,6 +149,8 @@ class MainWindow(QMainWindow):
         self.locked_page.body.addWidget(self.locked_lab, 1)
         self.view = NotebookView(vault)
         self.view.browser_pref = lambda: str(self.settings.get("browser") or "")
+        self.view.checklist.pref_get = lambda key, default=None: self.settings.get(key, default)
+        self.view.checklist.pref_set = self._set_pref
         self.view.lockRequested.connect(self.lock_all)
         self.view.toast.connect(self.toast)
         self.schedule = SchedulePage(vault)
@@ -506,6 +508,11 @@ class MainWindow(QMainWindow):
         self.schedule.reload()
         self.schedule_btn.setChecked(True)
         self.stack.setCurrentWidget(self.schedule)
+
+    def _set_pref(self, key: str, value):
+        """清單頁的本機偏好（排序、我的最高音）：存在這台電腦的 config.json，不進加密資料、不同步。"""
+        self.settings[key] = value
+        save_settings(self.settings)
 
     def lock_all(self):
         self.schedule.clear()

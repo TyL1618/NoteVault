@@ -558,6 +558,10 @@ class ChecklistImportDialog(_Base):
                                  "・***影集*** 這類標題 → 分組；=====  分隔線會略過\n"
                                  "・行尾的 ✓ → 已完成；✓ 後面的數字 → 評分（例如：沙丘1　✓ 8.3）\n"
                                  "・已經有的項目會略過，不會重複加入"))
+        self.songs = QCheckBox("歌曲模式：歌名後面的音名（A4、#A4、C5）當成最高音；✓ 不算已完成")
+        self.songs.setChecked(any(e.get("pitch") for e in existing))
+        self.songs.toggled.connect(lambda _: self._update())
+        self.lay.addWidget(self.songs)
         self.text = QPlainTextEdit()
         self.text.setMinimumHeight(260)
         self.lay.addWidget(self.text)
@@ -577,7 +581,7 @@ class ChecklistImportDialog(_Base):
         self.text.setFocus()
 
     def parsed(self) -> list[dict]:
-        return itemtools.parse_import(self.text.toPlainText())
+        return itemtools.parse_import(self.text.toPlainText(), songs=self.songs.isChecked())
 
     def _update(self):
         parsed = self.parsed()
@@ -590,8 +594,11 @@ class ChecklistImportDialog(_Base):
         msg += f"；將加入 {len(new)} 個（其中 {done} 個已完成）"
         if dup:
             msg += f"，{dup} 個已存在會略過"
+        pitched = sum(1 for p in parsed if p.get("pitch"))
+        if pitched:
+            msg += f"；偵測到 {pitched} 個最高音（歌名相同的既有歌曲會自動補上）"
         self.count.setText(msg)
-        self.ok.setEnabled(bool(new))
+        self.ok.setEnabled(bool(new) or (pitched > 0 and dup > 0))
 
 
 # ───────────────────────── 設定 ─────────────────────────

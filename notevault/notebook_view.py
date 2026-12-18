@@ -179,6 +179,7 @@ class NotebookView(Panel):
         self.notes.blockSignals(True)
         self.notes.setPlainText(data.get("notes", ""))
         self.notes.blockSignals(False)
+        self.checklist.nb_id = nb_id
         self.checklist.set_data(data)
         self.tab_list.setText(self.checklist.summary())
         self._set_tab(0)
