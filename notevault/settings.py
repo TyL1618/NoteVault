@@ -1,5 +1,6 @@
 """使用者設定（config.json）讀寫：放在 user_data_dir()，不放 exe 旁。"""
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -39,3 +40,27 @@ def save_settings(data: dict) -> None:
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(p)
+
+
+# ───────── 介面大小（整個介面等比放大，給大螢幕 / 直立螢幕 / 眼睛吃力的人）─────────
+UI_SCALES = (1.0, 1.25, 1.5, 1.75, 2.0)
+
+
+def ui_scale(data: dict | None) -> float:
+    """設定裡的介面倍率；沒設或亂填就 1.0，填了不在清單裡的值就取最接近的一個。"""
+    try:
+        v = float((data or {}).get("ui_scale", 1.0))
+    except (TypeError, ValueError):
+        return 1.0
+    if v != v or v <= 0:          # NaN / 非正數
+        return 1.0
+    return min(UI_SCALES, key=lambda x: abs(x - v))
+
+
+def apply_ui_scale(data: dict | None) -> float:
+    """在建立 QApplication「之前」呼叫：用 Qt 內建的 QT_SCALE_FACTOR 把字體、按鈕、間距一起等比放大（需重新啟動才生效）。
+    倍率是 1.0 時不碰環境變數（使用者自己設的 QT_SCALE_FACTOR 仍然有效）。"""
+    s = ui_scale(data)
+    if s != 1.0:
+        os.environ["QT_SCALE_FACTOR"] = repr(s)
+    return s

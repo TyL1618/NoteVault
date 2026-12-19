@@ -7,13 +7,14 @@ from pathlib import Path
 
 from PyQt6.QtCore import Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices, QGuiApplication, QIcon, QPixmap
-from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
+from PyQt6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
                              QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QVBoxLayout,
                              QWidget)
 
 from notevault import browser, itemtools, urltools
 from notevault import widgets
 from notevault.app_paths import resource_path
+from notevault.settings import UI_SCALES, ui_scale
 from notevault.theme import Colors, Fonts
 from notevault.vault import MIN_PASSWORD_LEN, BadRecoveryKey, Vault, VaultError, WrongPassword
 
@@ -742,6 +743,25 @@ class SettingsDialog(_Base):
         self.lay.addWidget(_hint("0 = 每次開啟筆記本都要輸入密碼（最安全）。設成 5 就是 5 分鐘內再開別本不用重打。"))
 
         self.browser_box = None
+        self.scale_group = None
+        if app_settings is not None:
+            self.lay.addSpacing(6)
+            self.lay.addWidget(QLabel("介面大小（字體、按鈕、間距一起放大）"))
+            self._scale0 = ui_scale(app_settings)
+            self.scale_group = QButtonGroup(self)
+            self.scale_group.setExclusive(True)
+            srow = QHBoxLayout()
+            for sc in UI_SCALES:
+                b = _btn(f"{round(sc * 100)}%", "chip")
+                b.setCheckable(True)
+                b.setChecked(abs(sc - self._scale0) < 0.01)
+                b.setProperty("scale", sc)
+                self.scale_group.addButton(b)
+                srow.addWidget(b)
+            srow.addStretch()
+            self.lay.addLayout(srow)
+            self.lay.addWidget(_hint("只影響這台電腦。選好按「完成」，重新啟動 NoteVault 後生效。"
+                                     "螢幕不夠寬時，太大的倍率會讓版面變擠。"))
         if app_settings is not None:
             self.lay.addSpacing(6)
             self.lay.addWidget(QLabel("開啟網站（雙擊 / 右鍵）使用的瀏覽器"))
@@ -783,6 +803,11 @@ class SettingsDialog(_Base):
         self.vault.set_setting("stay_unlocked", self.stay.isChecked())
         if self.browser_box is not None:
             self.app_settings["browser"] = self.browser_box.currentData() or ""
+        if self.scale_group is not None and self.scale_group.checkedButton() is not None:
+            sc = float(self.scale_group.checkedButton().property("scale"))
+            if abs(sc - self._scale0) > 0.01:
+                self.app_settings["ui_scale"] = sc
+                QMessageBox.information(self, "介面大小", f"已設為 {round(sc * 100)}%。\n請關閉 NoteVault 後重新開啟，就會套用。")
         self.accept()
 
     def _change_pw(self):

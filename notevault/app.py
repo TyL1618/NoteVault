@@ -14,7 +14,7 @@ import traceback
 from pathlib import Path
 
 from PyQt6.QtCore import QByteArray, QEvent, QLockFile, Qt, QTimer
-from PyQt6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
+from PyQt6.QtGui import QColor, QGuiApplication, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
 from PyQt6.QtWidgets import (QAbstractButton, QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                              QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton, QStackedWidget, QWidget)
 
@@ -26,7 +26,7 @@ from notevault.fx import Panel
 from notevault.notebook_view import NotebookView
 from notevault.profiles import DEFAULT_ID, ProfileRegistry
 from notevault.schedule_ui import SchedulePage
-from notevault.settings import load_settings, migrate_legacy_config, save_settings
+from notevault.settings import apply_ui_scale, load_settings, migrate_legacy_config, save_settings
 from notevault.theme import Colors, stylesheet
 from notevault.vault import NOTEBOOK_PALETTE, Vault, VaultError, notebook_color
 from version import APP_ID, APP_TITLE, APP_VERSION
@@ -188,6 +188,7 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+L"), self).activated.connect(self.lock_all)
 
         self._restore_geometry()
+        self._fit_to_screen()
         self.reload_notebooks()
         self._show_locked()
         QApplication.instance().installEventFilter(self)    # 點到清單以外的地方 -> 取消清單的點選高亮
@@ -231,6 +232,16 @@ class MainWindow(QMainWindow):
                 self.restoreGeometry(QByteArray(base64.b64decode(g)))
             except (ValueError, TypeError):
                 pass
+
+    def _fit_to_screen(self):
+        """放大介面後，螢幕能放的「邏輯寬高」會變小（1080 寬的直立螢幕開 150% 只剩 720）：
+        最小尺寸與目前尺寸都不能超過螢幕可用範圍，否則視窗會超出螢幕、右邊被切掉。"""
+        scr = self.screen() or QGuiApplication.primaryScreen()
+        if scr is None:
+            return
+        a = scr.availableGeometry()
+        self.setMinimumSize(min(760, a.width()), min(520, a.height()))
+        self.resize(min(self.width(), a.width()), min(self.height(), a.height()))
 
     def _schedule_visible(self) -> bool:
         return self.stack.currentWidget() is self.schedule
@@ -732,6 +743,7 @@ def main() -> int:
         import ctypes
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
     migrate_legacy_config()
+    apply_ui_scale(load_settings({}))      # 一定要在 QApplication 建立之前（Qt 只在啟動時讀 QT_SCALE_FACTOR）
     _install_excepthook()
     app = QApplication(sys.argv)
     app.setWindowIcon(QIcon(str(resource_path("icon.ico"))))
