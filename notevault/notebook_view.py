@@ -80,25 +80,27 @@ class NotebookView(Panel):
         self.tab_urls.clicked.connect(lambda: self._set_tab(0))
         self.tab_notes.clicked.connect(lambda: self._set_tab(1))
         self.tab_list.clicked.connect(lambda: self._set_tab(2))
-        bar.addWidget(self.tab_urls)
-        bar.addWidget(self.tab_list)
-        bar.addWidget(self.tab_notes)
-        bar.addSpacing(10)
         self.search = QLineEdit()
         self.search.setPlaceholderText("搜尋網址 / 備註 / 帳號…")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(lambda _: self.refresh_list())
-        bar.addWidget(self.search, 1)
         self.sort_btn = make_btn("排序 A→Z", "ghost", "依主網域名稱排序，點一下切換方向")
         self.sort_btn.clicked.connect(self._toggle_sort)
-        bar.addWidget(self.sort_btn)
         self.bulk_btn = make_btn("批次貼上", "ghost", "一次貼上多個網址（舊記事本搬家用）")
         self.bulk_btn.clicked.connect(self._bulk_add)
-        bar.addWidget(self.bulk_btn)
         self.add_btn = make_btn("＋ 新增網址", "primary")
         self.add_btn.clicked.connect(self._add_entry)
-        bar.addWidget(self.add_btn)
+        # 工具列依寬度排成 1 / 2 / 3 列（放大介面或窄視窗時一排放不下）：_place_toolbar() 負責搬
+        self.bar = bar
+        self.bar2 = QHBoxLayout()
+        self.bar2.setSpacing(8)
+        self.bar3 = QHBoxLayout()
+        self.bar3.setSpacing(8)
+        self._tool_rows = -1
+        self._place_toolbar(1)
         self.body.addLayout(bar)
+        self.body.addLayout(self.bar2)
+        self.body.addLayout(self.bar3)
 
         # ── 內容 ──
         self.pages = QStackedWidget()
@@ -227,8 +229,40 @@ class NotebookView(Panel):
         super().resizeEvent(e)
         self._apply_responsive_layout()
 
+    ONE_ROW_W = 600           # 寬於這個：分頁鈕 + 搜尋 + 三顆按鈕排一列；窄於這個（放大介面 / 窄視窗）：分頁鈕一列、搜尋 + 按鈕一列
+    THREE_ROW_W = 350         # 再更窄：搜尋、按鈕各自一列（分頁鈕 / 搜尋 / 按鈕 共三列）
+
+    def _place_toolbar(self, rows: int):
+        """把搜尋框與三顆按鈕搬到第 1 / 2 / 3 列。只在列數改變時才動，避免縮放視窗時來回重排。"""
+        if rows == self._tool_rows:
+            return
+        self._tool_rows = rows
+        for lay in (self.bar, self.bar2, self.bar3):
+            while lay.count():
+                lay.takeAt(0)                      # 只取出（widget 仍屬於這個畫面，不會被刪）；spacer 直接丟掉
+        for b in (self.tab_urls, self.tab_list, self.tab_notes):
+            self.bar.addWidget(b)
+        if rows == 1:
+            self.bar.addSpacing(10)
+            self.bar.addWidget(self.search, 1)
+            for b in (self.sort_btn, self.bulk_btn, self.add_btn):
+                self.bar.addWidget(b)
+            return
+        self.bar.addStretch()
+        if rows == 2:
+            self.bar2.addWidget(self.search, 1)
+            for b in (self.sort_btn, self.bulk_btn, self.add_btn):
+                self.bar2.addWidget(b)
+        else:
+            self.bar2.addWidget(self.search, 1)
+            self.bar3.addWidget(self.sort_btn)
+            self.bar3.addWidget(self.bulk_btn)
+            self.bar3.addStretch()
+            self.bar3.addWidget(self.add_btn)
+
     def _apply_responsive_layout(self):
         w = self.width()
+        self._place_toolbar(1 if w >= self.ONE_ROW_W else 2 if w >= self.THREE_ROW_W else 3)
         want = Qt.Orientation.Vertical if w < self.NARROW_W else Qt.Orientation.Horizontal
         if self.split.orientation() != want:
             self.split.setOrientation(want)

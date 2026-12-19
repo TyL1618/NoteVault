@@ -215,7 +215,7 @@ def test_resizing_window_does_not_cause_layout_oscillation(qapp, tmp_path, monke
     w.close()
 
 
-@pytest.mark.parametrize("ww,wh", [(760, 520), (800, 560), (1000, 640), (1280, 760), (1920, 1040)])
+@pytest.mark.parametrize("ww,wh", [(540, 950), (617, 1085), (720, 1266), (760, 520), (800, 560), (1000, 640), (1280, 760), (1920, 1040)])
 def test_toolbar_and_preview_fit_without_overlap_at_any_window_size(qapp, tmp_path, monkeypatch, ww, wh):
     """最小視窗（760x520）到大螢幕：工具列的每個元件都在可視範圍內、彼此不重疊；預覽的按鈕完整可見。"""
     from notevault import settings
@@ -232,6 +232,7 @@ def test_toolbar_and_preview_fit_without_overlap_at_any_window_size(qapp, tmp_pa
     v.unlock("pass-1234")
     w = main.MainWindow(v)
     w.cstack.setCurrentIndex(0)
+    w.setMinimumSize(300, 300)               # 介面放大 150~200% 時，1080 寬的直立螢幕只剩 540~720 邏輯像素寬
     w.resize(ww, wh)
     w.show()
     w.view.load(nb, "demo", v.load_notebook(nb))
@@ -241,11 +242,21 @@ def test_toolbar_and_preview_fit_without_overlap_at_any_window_size(qapp, tmp_pa
         qapp.processEvents()
     view = w.view
     items = [view.tab_urls, view.tab_list, view.tab_notes, view.search, view.sort_btn, view.bulk_btn, view.add_btn]
-    rects = [(b.mapTo(view, b.rect().topLeft()).x(), b.mapTo(view, b.rect().topRight()).x(), b.text() if hasattr(b, "text") else "search") for b in items]
-    for left, right, name in rects:
+    rects = [(b.mapTo(view, b.rect().topLeft()).x(), b.mapTo(view, b.rect().topRight()).x(),
+              b.mapTo(view, b.rect().center()).y(), b.text() if hasattr(b, "text") else "search") for b in items]
+    for left, right, _y, name in rects:
         assert left >= 0 and right <= view.width() + 1, f"{ww}px：工具列元件 {name!r} 超出範圍（{left}..{right} / {view.width()}）"
-    for (l1, r1, n1), (l2, r2, n2) in zip(rects, rects[1:]):
-        assert r1 < l2 + 1, f"{ww}px：工具列元件 {n1!r} 與 {n2!r} 重疊（{r1} > {l2}）"
+    rows = {}
+    for r in rects:                                                    # 工具列窄的時候會折成 2~3 列：同一列的元件才比左右
+        rows.setdefault(round(r[2] / 20), []).append(r)
+    for row in rows.values():
+        row.sort()
+        for (l1, r1, _, n1), (l2, r2, _, n2) in zip(row, row[1:]):
+            assert r1 < l2 + 1, f"{ww}px：工具列元件 {n1!r} 與 {n2!r} 重疊（{r1} > {l2}）"
+    if ww >= 1280:
+        assert len(rows) == 1, f"{ww}px：寬視窗工具列應該只有一列"
+    if ww <= 720:
+        assert len(rows) >= 2, f"{ww}px：窄視窗工具列應該折成多列"
     pv = view.preview
     for b in pv.buttons._buttons:
         left = b.mapTo(pv, b.rect().topLeft()).x()
